@@ -101,10 +101,6 @@ Copyright © 2026 Pilipala
 
 Marco Movie 完全免费开源，捐赠全凭自愿，不影响任何功能。感谢你的支持。
 
-| 微信收款码 | 支付宝收款码 |
-| --- | --- |
-| <img src="docs/images/donate-wechat.jpg" width="260" alt="微信捐赠收款码"> | <img src="docs/images/donate-alipay.jpg" width="260" alt="支付宝捐赠收款码"> |
-
 ## 工具与内容声明
 
 本产品只是工具，不含任何影视资源。仓库及发布包不包含影视片库、站点配置、订阅地址、直播频道资源、第三方内容插件载荷、账号凭据或会员权益。使用者需要自行合法获取配置与内容，并遵守相关服务条款和适用规则。
