@@ -192,8 +192,7 @@ extension _WindowsDetail on _DetailScreenState {
         OhosRuntime.isOhos ? const <MediaBadge>[] : _specBadgesForHero(activeLine);
     final synopsis = _cleanWindowsSynopsis(_effectiveSeriesSynopsis());
     final metaLine = [_effectiveLookupYear, _video.area, _video.remarks]
-        .where((s) => s.isNotEmpty)
-        .join(' · ');
+        .where((s) => s.isNotEmpty).toList();
     final detailArtwork =
         _activeSite.isEffectivelyPrivate ? null : _windowsDetailArtwork;
 
@@ -201,13 +200,9 @@ extension _WindowsDetail on _DetailScreenState {
       spacing: 10,
       runSpacing: 8,
       children: [
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFFF5F0E8),
-            foregroundColor: const Color(0xFF141210),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
+        WindowsCinemaAction(
+          primary: true,
+          icon: CupertinoIcons.play_fill,
           onPressed: hasLines
               ? () => _playPrimaryAction(bookmark)
               : (unifiedSlotsForCta.isNotEmpty
@@ -217,15 +212,17 @@ extension _WindowsDetail on _DetailScreenState {
                         ),
                       )
                   : (_loading ? null : _searchOtherSources)),
-          icon: const Icon(CupertinoIcons.play_fill, size: 15),
-          label: Text(
-            hasAnyPlayable
+          label: hasAnyPlayable
                 ? (bookmark != null && bookmark.resumePosition > 0
                     ? '继续观看'
                     : '立即播放')
-                : (_loading ? '加载片源中…' : '搜索其他片源'),
-            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-          ),
+                : (_loading
+                    ? (CuratedDiscoveryService.isCuratedSite(_activeSite)
+                        ? '正在匹配已添加片源…'
+                        : '加载片源中…')
+                    : (_curatedUnavailableMessage != null
+                        ? '手动搜索其他片源'
+                        : '搜索其他片源')),
         ),
         _windowsHeroPillAction(
           label: _isFavorite ? '已收藏' : '收藏',
@@ -279,17 +276,7 @@ extension _WindowsDetail on _DetailScreenState {
         ),
         if (metaLine.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text(
-            metaLine,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xE0FFFFFF),
-              fontSize: 13.5,
-              fontWeight: FontWeight.w500,
-              height: 1.4,
-            ),
-          ),
+          WindowsCinemaMetadata(metaLine, compact: compact),
         ],
         if ((douban != null && douban >= 2 && douban <= 10) ||
             (rt != null && rt >= 1 && rt <= 100) ||
@@ -662,30 +649,8 @@ extension _WindowsDetail on _DetailScreenState {
     required VoidCallback onPressed,
     bool active = false,
   }) {
-    return TextButton.icon(
-      key: key,
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        foregroundColor:
-            active ? const Color(0xFFE8C892) : const Color(0xFFF5F0E8),
-        backgroundColor: active
-            ? const Color(0xEB352B1E)
-            : const Color(0xEB1F1D1B),
-        overlayColor: const Color(0x24FFF7EB),
-        side: BorderSide(
-          color: active
-              ? const Color(0x78E2BD82)
-              : const Color(0x2CFFF7EB),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        minimumSize: const Size(0, 38),
-      ),
-      icon: Icon(icon, size: 15),
-      label: Text(
-        label,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-      ),
+    return WindowsCinemaAction(
+      key: key, label: label, icon: icon, active: active, onPressed: onPressed,
     );
   }
 
@@ -703,11 +668,11 @@ extension _WindowsDetail on _DetailScreenState {
         foregroundColor:
             selected ? const Color(0xFFF3DEC0) : const Color(0xFFEAE3D9),
         backgroundColor: selected
-            ? const Color(0xFF31281D)
+            ? const Color(0xFF3B3022)
             : const Color(0xFF211E1C),
         overlayColor: const Color(0x1CFFF7EB),
         side: BorderSide(
-          color: selected ? const Color(0x70E2BD82) : _cinemaBorder,
+          color: selected ? const Color(0x99E2BD82) : _cinemaBorder,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -794,25 +759,6 @@ extension _WindowsDetail on _DetailScreenState {
                     _windowsEpisodesExpanded = !_windowsEpisodesExpanded;
                   }),
                 ),
-                _windowsCinemaActionPill(
-                  _descending ? '倒序' : '正序',
-                  icon: CupertinoIcons.sort_down,
-                  onPressed: () {
-                    _updateWindowsState(() {
-                      _descending = !_descending;
-                      _selectedPage = 0;
-                    });
-                    widget.storage.setEpisodesDescending(_descending);
-                  },
-                ),
-                if (hasAnyPlayable) ...[
-                  _windowsEpisodeViewSwitcher(autoExpand: true),
-                  _windowsCinemaActionPill(
-                    '全部剧集',
-                    icon: CupertinoIcons.list_bullet,
-                    onPressed: () => _showAllEpisodesGridSheet(bookmark),
-                  ),
-                ],
               ],
               _windowsCinemaActionPill(
                 _aggregatedSources.length > 1
@@ -833,7 +779,7 @@ extension _WindowsDetail on _DetailScreenState {
                         height: 12,
                         child: CircularProgressIndicator(
                           strokeWidth: 1.6,
-                          color: Color(0xFF8AB8FF),
+                          color: Color(0xFFE2BD82),
                         ),
                       ),
                       SizedBox(width: 6),
@@ -871,12 +817,78 @@ extension _WindowsDetail on _DetailScreenState {
             ],
           ),
           if (_loading)
-            const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: LinearProgressIndicator(
-                minHeight: 2,
-                color: Color(0xFFE2BD82),
-                backgroundColor: Color(0x22FFFFFF),
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const LinearProgressIndicator(
+                    minHeight: 2,
+                    color: Color(0xFFE2BD82),
+                    backgroundColor: Color(0x22FFFFFF),
+                  ),
+                  if (CuratedDiscoveryService.isCuratedSite(_activeSite)) ...[
+                    const SizedBox(height: 10),
+                    const Text(
+                      '正在您添加的片源中匹配播放资源…',
+                      style: TextStyle(color: _cinemaMuted, fontSize: 13),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          if (!_loading && _curatedUnavailableMessage != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: WinPanel(
+                dark: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 2),
+                          child: Icon(
+                            CupertinoIcons.info_circle,
+                            size: 16,
+                            color: Color(0xFFE2BD82),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _curatedUnavailableMessage!,
+                            style: const TextStyle(
+                              color: Color(0xFFF5F0E8),
+                              fontSize: 13.5,
+                              height: 1.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        _windowsCinemaActionPill(
+                          '重新匹配',
+                          icon: CupertinoIcons.refresh,
+                          onPressed: () => _loadDetail(forceRefresh: true),
+                        ),
+                        _windowsCinemaActionPill(
+                          '全源换源搜索',
+                          icon: CupertinoIcons.search,
+                          selected: true,
+                          onPressed: _searchOtherSources,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           if (_error != null)
@@ -1019,6 +1031,23 @@ extension _WindowsDetail on _DetailScreenState {
                             runSpacing: 8,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              _windowsCinemaActionPill(
+                                _descending ? '倒序' : '正序',
+                                icon: CupertinoIcons.sort_down,
+                                onPressed: () {
+                                  _updateWindowsState(() {
+                                    _descending = !_descending;
+                                    _selectedPage = 0;
+                                  });
+                                  widget.storage.setEpisodesDescending(_descending);
+                                },
+                              ),
+                              _windowsEpisodeViewSwitcher(autoExpand: true),
+                              _windowsCinemaActionPill(
+                                '全部剧集',
+                                icon: CupertinoIcons.list_bullet,
+                                onPressed: () => _showAllEpisodesGridSheet(bookmark),
+                              ),
                               if (!useUnifiedEpisodes && activeLine != null)
                                 _windowsCinemaActionPill(
                                   '季数 · ${_currentSeasonLabel(activeLine)}',
@@ -1209,11 +1238,11 @@ extension _WindowsDetail on _DetailScreenState {
         foregroundColor:
             expanded ? const Color(0xFFF3DEC0) : const Color(0xFFF5F0E8),
         backgroundColor: expanded
-            ? const Color(0xFF31281D)
+            ? const Color(0xFF3B3022)
             : const Color(0xFF211E1C),
         overlayColor: const Color(0x1CFFF7EB),
         side: BorderSide(
-          color: expanded ? const Color(0x70E2BD82) : _cinemaBorder,
+          color: expanded ? const Color(0x99E2BD82) : _cinemaBorder,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -1293,7 +1322,7 @@ extension _WindowsDetail on _DetailScreenState {
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
                       color: mode == item.id
-                          ? const Color(0x70E2BD82)
+                          ? const Color(0x99E2BD82)
                           : Colors.transparent,
                     ),
                   ),
@@ -1697,7 +1726,7 @@ extension _WindowsDetail on _DetailScreenState {
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(
             aiNote,
-            style: const TextStyle(color: Color(0xFF8AB8FF), fontSize: 12),
+            style: const TextStyle(color: Color(0xFFE2BD82), fontSize: 12),
           ),
         ),
       if (indices.isEmpty && filterKw.isNotEmpty)
@@ -1884,7 +1913,7 @@ extension _WindowsDetail on _DetailScreenState {
                                         Text(
                                           info.qualityTag,
                                           style: const TextStyle(
-                                            color: Color(0xFF8AB8FF),
+                                            color: Color(0xFFE2BD82),
                                             fontSize: 10,
                                             fontWeight: FontWeight.w600,
                                           ),
@@ -2470,7 +2499,7 @@ class _WindowsDetailHeroBackdropState
         Uint8List? primaryMem;
         String primaryUrl = '';
         Map<String, String> primaryHeaders = const <String, String>{};
-        Alignment primaryAlign = const Alignment(0.0, -0.22);
+        Alignment primaryAlign = const Alignment(0.0, -0.66);
 
         if (usePortraitArt) {
           primaryAlign = const Alignment(0.0, -0.35);

@@ -48,13 +48,15 @@ final class TvNetdiskCenterScreen {
 
     static void open(MainActivity a) {
         if (a == null || a.isFinishing()) return;
-        if (a.current != null && PAGE_FOCUS_TAG.equals(a.current.focus)) {
+        if (a.current != null
+                && a.body != null
+                && a.body.findViewWithTag("account-panel") != null) {
             new TvNetdiskCenterScreen(a).render();
             return;
         }
         MainActivity.Screen page =
                 new MainActivity.Screen(() -> new TvNetdiskCenterScreen(a).render());
-        page.focus = PAGE_FOCUS_TAG;
+        page.focus = "account-drive:quark";
         a.open(page, true);
     }
 
@@ -108,9 +110,11 @@ final class TvNetdiskCenterScreen {
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.setClipChildren(false);
         headRow.setClipToPadding(false);
+        headRow.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
         Button backBtn =
-                makeHeaderPill("返回", "account-close", 0x1effffff, MainActivity.WHITE, a::onBackPressed);
+                makeHeaderPill(
+                        "返回", "account-close", 0x1effffff, MainActivity.WHITE, a::onBackPressed);
         TvUiIcon.attach(a, backBtn, TvUiIcon.Kind.CHEVRON_LEFT, 12, 5);
         headRow.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
 
@@ -118,6 +122,7 @@ final class TvNetdiskCenterScreen {
         TextView heading = a.text("网盘中心", 26f, TvV17Theme.TEXT);
         heading.setTypeface(null, Typeface.BOLD);
         heading.setSingleLine(true);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
         titleCol.addView(heading);
 
         final TextView note = a.text("", 12.5f, 0xb2ebebf5);
@@ -144,14 +149,37 @@ final class TvNetdiskCenterScreen {
         fbLp.rightMargin = a.dp(10);
         headRow.addView(fileBrowserBtn, fbLp);
 
-        // Storage permission badge pill
-        final boolean permOk = a.hasFullStoragePermission() || a.hasLegacyStorageWritePermission();
+        if (!a.privateMode) {
+            final Button wechatQrBtn =
+                    makeHeaderPill(
+                            "微信扫码",
+                            "account-wechat-qr-config",
+                            0x2e30d158,
+                            0xff6ee7b7,
+                            () -> TvRemoteConfigDialog.show(a, "netdisk", a::refresh));
+            wechatQrBtn.setPadding(a.dp(12), 0, a.dp(12), 0);
+            LinearLayout.LayoutParams wxLp = new LinearLayout.LayoutParams(-2, a.dp(38));
+            wxLp.rightMargin = a.dp(10);
+            headRow.addView(wechatQrBtn, wxLp);
+        }
+
+        // Storage permission badge pill (fast non-blocking check on UI thread; probe FUSE
+        // asynchronously)
+        final boolean fastPermOk =
+                a.hasFullStoragePermission()
+                        || (Build.VERSION.SDK_INT < 30
+                                && (Build.VERSION.SDK_INT < 23
+                                        || a.checkSelfPermission(
+                                                        android.Manifest.permission
+                                                                .WRITE_EXTERNAL_STORAGE)
+                                                == android.content.pm.PackageManager
+                                                        .PERMISSION_GRANTED));
         final Button permBtn =
                 makeHeaderPill(
-                        permOk ? "存储权限已就绪" : "未开启存储权限 · 去授权",
+                        fastPermOk ? "存储权限已就绪" : "未开启存储权限 · 去授权",
                         "account-storage-permission",
-                        permOk ? 0x2e30d158 : 0x38ff453a,
-                        permOk ? 0xff4ade80 : 0xffff8a80,
+                        fastPermOk ? 0x2e30d158 : 0x38ff453a,
+                        fastPermOk ? 0xff4ade80 : 0xffff8a80,
                         () -> {
                             if (Build.VERSION.SDK_INT >= 30) {
                                 a.openTvStoragePermissionSettings();
@@ -160,20 +188,36 @@ final class TvNetdiskCenterScreen {
                             }
                         });
         TvUiIcon.attach(
-                a, permBtn, permOk ? TvUiIcon.Kind.CHECK : TvUiIcon.Kind.WARNING, 12, 5);
+                a, permBtn, fastPermOk ? TvUiIcon.Kind.CHECK : TvUiIcon.Kind.WARNING, 12, 5);
         headRow.addView(permBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
+        if (!fastPermOk && Build.VERSION.SDK_INT >= 30) {
+            a.worker.execute(
+                    () -> {
+                        final boolean legacyOk = a.hasLegacyStorageWritePermission();
+                        if (legacyOk) {
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing() || a.generation != screenTicket) return;
+                                        permBtn.setText("存储权限已就绪");
+                                        AccountPanel.styleTvCompatPill(
+                                                a, permBtn, 0x2e30d158, 0xff4ade80);
+                                        TvUiIcon.attach(a, permBtn, TvUiIcon.Kind.CHECK, 12, 5);
+                                    });
+                        }
+                    });
+        }
         a.body.addView(headRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(a.body, 14);
 
         final Map<String, Button> driveButtons = new LinkedHashMap<>();
+        final Button[] syncAllBtnRef = new Button[1];
         final Runnable[] refreshDriveStatesRef = new Runnable[1];
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
         final List<Cms.Video> currentEmbedVideos = new ArrayList<>();
 
         // 2. Section 1: Core Netdisk Accounts Grid
         a.body.addView(
-                buildSectionHeader(
-                        "核心网盘账号区", "点击已登录网盘可直接浏览播放或管理 · 未登录直接扫码 · 菜单键/长按更多选项"),
+                buildSectionHeader("核心网盘账号区", "点击已登录网盘可直接浏览播放或管理 · 未登录直接扫码 · 菜单键/长按更多选项"),
                 new LinearLayout.LayoutParams(-1, -2));
 
         final LinearLayout multiSubMergeSlot = a.vertical();
@@ -244,15 +288,16 @@ final class TvNetdiskCenterScreen {
             a.body.addView(gridRow, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        refreshDriveStatesRef[0] =
+        final boolean[] refreshQueued = {false};
+        final Runnable applyDriveStatesNow =
                 () -> {
+                    refreshQueued[0] = false;
                     if (a.isFinishing() || a.generation != screenTicket) return;
                     Cms.Site cs = activeSiteRef[0];
-                    int browseableCount = TvNetdiskFileBrowserScreen.collectAvailableDrives(a).size();
+                    int browseableCount =
+                            TvNetdiskFileBrowserScreen.collectAvailableDrives(a).size();
                     fileBrowserBtn.setText(
-                            browseableCount > 0
-                                    ? ("网盘文件管理 (" + browseableCount + ")")
-                                    : "网盘文件管理");
+                            browseableCount > 0 ? ("网盘文件管理 (" + browseableCount + ")") : "网盘文件管理");
                     note.setText(
                             cs != null
                                     ? ("同步全部源需先确认 · 配置中心 ["
@@ -261,6 +306,12 @@ final class TvNetdiskCenterScreen {
                                             + cs.name
                                             + " · 按菜单键/长按可填 Cookie、浏览文件或启停网盘")
                                     : "点击网盘扫码登录，登录后可进入「网盘文件管理」浏览并播放资源");
+
+                    boolean needsSync =
+                            NetdiskCookieSync.hasSitesNeedingSyncConfirmation(a, a.config);
+                    if (syncAllBtnRef[0] != null) {
+                        syncAllBtnRef[0].setText(needsSync ? "同步到全部源 · 待同步" : "同步到全部源");
+                    }
 
                     boolean ucWebLogged = AccountPanel.isDriveLoggedIn(a, "uc");
                     boolean ucTvLogged = AccountPanel.isDriveLoggedIn(a, "uc_tv");
@@ -278,9 +329,7 @@ final class TvNetdiskCenterScreen {
                         if ("uc".equals(drive.key)) {
                             if (inVault) {
                                 stateBadge =
-                                        ucTvLogged
-                                                ? "已入库 · 双端加速 · 可浏览播放"
-                                                : "已入库 · 可浏览播放 / 扫②加速";
+                                        ucTvLogged ? "已入库 · 双端加速 · 可浏览播放" : "已入库 · 可浏览播放 / 扫②加速";
                             } else if (loggedIn) {
                                 stateBadge = "当前源已登录 · 可浏览播放";
                             } else {
@@ -323,13 +372,18 @@ final class TvNetdiskCenterScreen {
                         btn.setSelected(loggedIn);
                     }
                 };
-        refreshDriveStatesRef[0].run();
+        refreshDriveStatesRef[0] =
+                () -> {
+                    if (refreshQueued[0]) return;
+                    refreshQueued[0] = true;
+                    a.ui.post(applyDriveStatesNow);
+                };
+        applyDriveStatesNow.run();
 
         // 3. Section 2: Global Tools + Source Netdisk Enable Compatibility
         a.gap(a.body, 8);
         a.body.addView(
-                buildSectionHeader(
-                        "全局工具与源内网盘启用区", "多源凭据同步、源内网盘开关与线路优先级排序"),
+                buildSectionHeader("全局工具与源内网盘启用区", "多源凭据同步、源内网盘开关与线路优先级排序"),
                 new LinearLayout.LayoutParams(-1, -2));
 
         List<String> toolLabels = new ArrayList<>();
@@ -346,6 +400,8 @@ final class TvNetdiskCenterScreen {
         toolActions.add("panSortShow");
         toolLabels.add("网盘搜索顺序");
         toolActions.add("panSourceSortShow");
+        toolLabels.add("盘搜配置");
+        toolActions.add("panSearchConfig");
 
         LinearLayout actRow = a.row();
         actRow.setClipChildren(false);
@@ -353,9 +409,12 @@ final class TvNetdiskCenterScreen {
         actRow.setWeightSum(toolLabels.size());
         for (int c = 0; c < toolLabels.size(); c++) {
             final String action = toolActions.get(c);
-            final boolean highlightTool = "enableNetdiskToggle".equals(action);
-            final Button item =
-                    a.button(toolLabels.get(c), "account-action:" + action, () -> {});
+            final boolean highlightTool =
+                    "enableNetdiskToggle".equals(action) || "syncAllSources".equals(action);
+            final Button item = a.button(toolLabels.get(c), "account-action:" + action, () -> {});
+            if ("syncAllSources".equals(action)) {
+                syncAllBtnRef[0] = item;
+            }
             item.setOnClickListener(
                     v -> {
                         savedFocusRef = new WeakReference<>(item);
@@ -368,6 +427,18 @@ final class TvNetdiskCenterScreen {
                                     if ("enableNetdiskToggle".equals(action)) {
                                         openSourceNetdiskEnablement(
                                                 activeSiteRef[0], currentEmbedVideos);
+                                        return;
+                                    }
+                                    if ("panSearchConfig".equals(action)) {
+                                        PanSearchHub.showConfigDialog(a, null);
+                                        return;
+                                    }
+                                    if ("panSortShow".equals(action)) {
+                                        showDrivePriorityDialog(activeSiteRef[0]);
+                                        return;
+                                    }
+                                    if ("panSourceSortShow".equals(action)) {
+                                        showPanSearchOrderDialog(activeSiteRef[0]);
                                         return;
                                     }
                                     PluginDialogStyler.clearDirectDriveForward();
@@ -409,8 +480,7 @@ final class TvNetdiskCenterScreen {
         // 4. Section 3: Embedded Auto-Compatible Subscription Source Config Center + AList + CatPaw
         a.gap(a.body, 6);
         a.body.addView(
-                buildSectionHeader(
-                        "订阅源配置扩展区", "完整兼容源内网盘启用开关、扩展菜单、AList 挂载与本机配置"),
+                buildSectionHeader("订阅源配置扩展区", "完整兼容源内网盘启用开关、扩展菜单、AList 挂载与本机配置"),
                 new LinearLayout.LayoutParams(-1, -2));
 
         final LinearLayout configEmbedBox = a.vertical();
@@ -517,8 +587,7 @@ final class TvNetdiskCenterScreen {
                                             }
                                             currentEmbedVideos.clear();
                                             for (Cms.Video item : vids) {
-                                                if (!AccountPanel.isRedundantEmbeddedNetdiskCard(
-                                                        item)) {
+                                                if (item != null) {
                                                     currentEmbedVideos.add(item);
                                                 }
                                             }
@@ -833,7 +902,9 @@ final class TvNetdiskCenterScreen {
         if (activeSiteRef[0] != null) {
             LinearLayout embedHeader = a.row();
             embedHeader.setGravity(Gravity.CENTER_VERTICAL);
-            embedHeader.setPadding(0, a.dp(4), 0, a.dp(8));
+            embedHeader.setClipChildren(false);
+            embedHeader.setClipToPadding(false);
+            embedHeader.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(8));
             TextView embedTitle =
                     a.text(
                             allConfigCenters.size() > 1
@@ -861,6 +932,10 @@ final class TvNetdiskCenterScreen {
                 centerScroll.setTag("account-config-center-tabs");
                 centerScroll.setHorizontalScrollBarEnabled(false);
                 centerScroll.setClipChildren(false);
+                centerScroll.setClipToPadding(false);
+                centerTabsRow.setClipChildren(false);
+                centerTabsRow.setClipToPadding(false);
+                centerTabsRow.setPadding(a.dp(4), a.dp(4), a.dp(6), a.dp(4));
                 centerScroll.addView(centerTabsRow, new FrameLayout.LayoutParams(-2, -2));
                 LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(-1, -2);
                 cslp.bottomMargin = a.dp(8);
@@ -871,6 +946,10 @@ final class TvNetdiskCenterScreen {
             HorizontalScrollView catScroll = new HorizontalScrollView(a);
             catScroll.setHorizontalScrollBarEnabled(false);
             catScroll.setClipChildren(false);
+            catScroll.setClipToPadding(false);
+            embedCatsRow.setClipChildren(false);
+            embedCatsRow.setClipToPadding(false);
+            embedCatsRow.setPadding(a.dp(4), a.dp(4), a.dp(6), a.dp(4));
             catScroll.addView(embedCatsRow, new FrameLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(-1, -2);
             csLp.bottomMargin = a.dp(8);
@@ -915,19 +994,37 @@ final class TvNetdiskCenterScreen {
         if (CatPawSettings.available(a)) {
             final Button catItem =
                     a.button(
-                            "CatPaw 本机配置",
-                            "account-action:catpaw",
-                            () -> CatPawSettings.choose(a));
+                            "CatPaw 本机配置", "account-action:catpaw", () -> CatPawSettings.choose(a));
             AccountPanel.styleTvCompatPill(a, catItem, 0x1effffff, MainActivity.WHITE);
             extRow.addView(catItem, new LinearLayout.LayoutParams(0, a.dp(44), 1f));
         }
         a.body.addView(extRow, new LinearLayout.LayoutParams(-1, -2));
 
+        backBtn.setOnClickListener(
+                v -> {
+                    if (!folderStack.isEmpty()) {
+                        folderStack.remove(folderStack.size() - 1);
+                        if (reloadEmbeddedConfigRef[0] != null) {
+                            reloadEmbeddedConfigRef[0].run();
+                        }
+                        return;
+                    }
+                    a.onBackPressed();
+                });
+
         // Register live-refresh callback so QR logins & plugin dialogs refresh states live
+        final long[] lastEmbedAutoRefreshAt = {0L};
         liveRefreshHook =
                 () -> {
                     if (a.isFinishing() || a.generation != screenTicket) return;
                     if (refreshDriveStatesRef[0] != null) refreshDriveStatesRef[0].run();
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (reloadEmbeddedConfigRef[0] != null
+                            && activeSiteRef[0] != null
+                            && now - lastEmbedAutoRefreshAt[0] >= 900L) {
+                        lastEmbedAutoRefreshAt[0] = now;
+                        reloadEmbeddedConfigRef[0].run();
+                    }
                 };
         AccountPanel.setActivePageRefresh(liveRefreshHook);
         a.body.addOnAttachStateChangeListener(
@@ -942,18 +1039,32 @@ final class TvNetdiskCenterScreen {
                     }
                 });
 
-        // Initial focus
-        View initialFocus =
-                permOk
-                        ? a.body.findViewWithTag("account-drive:quark")
-                        : a.body.findViewWithTag("account-storage-permission");
+        // Initial focus: immediately focus first drive card on Frame 1 so remote D-pad responds at
+        // 0ms
+        String initFocusTag = fastPermOk ? "account-drive:quark" : "account-storage-permission";
+        View initialFocus = a.body.findViewWithTag(initFocusTag);
+        if (initialFocus == null) {
+            initialFocus = a.body.findViewWithTag("account-drive:quark");
+            initFocusTag = "account-drive:quark";
+        }
+        if (a.current != null) {
+            a.current.focus = initFocusTag;
+        }
         if (initialFocus != null) {
             a.tvInitialFocus = initialFocus;
-            initialFocus.post(initialFocus::requestFocus);
+            initialFocus.requestFocus();
         }
 
         if (activeSiteRef[0] != null) {
-            loadEmbedCategory.load("", "");
+            // Defer heavy Config Center spider cold-load until after Frame 1 & initial D-pad
+            // readiness
+            a.ui.postDelayed(
+                    () -> {
+                        if (!a.isFinishing() && a.generation == screenTicket) {
+                            loadEmbedCategory.load("", "");
+                        }
+                    },
+                    220L);
         }
 
         // Async probe for multiple unmerged subscriptions saved in ConfigLibrary
@@ -1028,11 +1139,7 @@ final class TvNetdiskCenterScreen {
             return;
         }
         launchDriveQrLogin(
-                driveCard,
-                drive,
-                activeSite,
-                refreshDriveStatesRef[0],
-                reloadEmbeddedConfigRef[0]);
+                driveCard, drive, activeSite, refreshDriveStatesRef[0], reloadEmbeddedConfigRef[0]);
     }
 
     private void launchDriveQrLogin(
@@ -1047,6 +1154,7 @@ final class TvNetdiskCenterScreen {
                             () -> {
                                 if (refreshDriveStates != null) refreshDriveStates.run();
                                 if (reloadEmbeddedConfig != null) reloadEmbeddedConfig.run();
+                                promptSyncAfterInteractiveLoginIfNeeded();
                             };
                     if ("uc_tv".equals(drive.key)) {
                         if (!NetdiskQrBubble.showNativeUcTvQrBubble(a, driveCard, afterChange)) {
@@ -1092,6 +1200,7 @@ final class TvNetdiskCenterScreen {
                 () -> {
                     if (refreshDriveStates != null) refreshDriveStates.run();
                     if (reloadEmbeddedConfig != null) reloadEmbeddedConfig.run();
+                    promptSyncAfterInteractiveLoginIfNeeded();
                 };
 
         if (canBrowse) {
@@ -1131,8 +1240,7 @@ final class TvNetdiskCenterScreen {
         }
         if (activeSite != null) {
             opts.add("源内启用 / 停用该网盘（兼容片源开关）");
-            actions.add(
-                    () -> AccountPanel.dispatchDriveLoginAction(a, activeSite, drive, true));
+            actions.add(() -> AccountPanel.dispatchDriveLoginAction(a, activeSite, drive, true));
             opts.add("通过配置中心扫码（当前片源插件）");
             actions.add(
                     () ->
@@ -1243,6 +1351,107 @@ final class TvNetdiskCenterScreen {
             row.addView(sub, new LinearLayout.LayoutParams(0, -2, 1f));
         }
         return row;
+    }
+
+    private void showDrivePriorityDialog(final Cms.Site configSite) {
+        String summary = TvNetdiskOrderStore.driveSummary(a, 10);
+        List<String> opts = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        opts.add("📱 微信扫码调整网盘优先排序（推荐 · 关码不断联）");
+        acts.add(() -> TvRemoteConfigDialog.show(a, "netdisk", a::refresh));
+        opts.add("遥控器快捷置顶 / 微调网盘顺序");
+        acts.add(() -> showRemoteDriveReorderDialog(configSite));
+        if (configSite != null) {
+            opts.add("调用当前源插件原生盘序设置");
+            acts.add(
+                    () -> {
+                        PluginDialogStyler.clearDirectDriveForward();
+                        PluginDialogStyler.watch(a);
+                        new SettingsScreen(a).accountAction("panSortShow", configSite);
+                    });
+        }
+        new AppDialog.Builder(a)
+                .setTitle("网盘优先顺序")
+                .setMessage("当前顺序：" + summary + "\n推荐使用微信扫码拖动排序，关闭二维码后手机仍可继续调整。")
+                .setItems(
+                        opts.toArray(new String[0]),
+                        (d, which) -> {
+                            if (which >= 0 && which < acts.size()) acts.get(which).run();
+                        })
+                .setNegativeButton("返回", null)
+                .show();
+    }
+
+    private void showRemoteDriveReorderDialog(final Cms.Site configSite) {
+        final List<String> order = TvNetdiskOrderStore.loadDriveOrder(a);
+        String[] labels = new String[order.size()];
+        for (int i = 0; i < order.size(); i++) {
+            TvNetdiskOrderStore.DriveSpec spec = TvNetdiskOrderStore.specOf(order.get(i));
+            labels[i] = (i + 1) + ". " + (spec != null ? spec.label : order.get(i)) + "  ·  按确认置顶";
+        }
+        new AppDialog.Builder(a)
+                .setTitle("遥控器微调网盘优先顺序")
+                .setMessage("选择任意网盘按确认键即可将其置顶为最高优先级。")
+                .setItems(
+                        labels,
+                        (d, which) -> {
+                            if (which <= 0 || which >= order.size()) return;
+                            String picked = order.remove(which);
+                            order.add(0, picked);
+                            TvNetdiskOrderStore.saveDriveOrder(a, order);
+                            a.toast("已置顶，当前：" + TvNetdiskOrderStore.driveSummary(a, 5));
+                            showRemoteDriveReorderDialog(configSite);
+                        })
+                .setNeutralButton(
+                        "恢复默认",
+                        (d, w) -> {
+                            TvNetdiskOrderStore.resetDriveOrder(a);
+                            a.toast("已恢复默认网盘优先顺序");
+                            showDrivePriorityDialog(configSite);
+                        })
+                .setNegativeButton("完成", null)
+                .show();
+    }
+
+    private void showPanSearchOrderDialog(final Cms.Site configSite) {
+        int customCnt = PanSearchHub.totalConfiguredCount(a);
+        List<String> opts = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        opts.add("📱 微信扫码调整盘搜顺序与配置（推荐 · 关码不断联）");
+        acts.add(() -> TvRemoteConfigDialog.show(a, "netdisk", a::refresh));
+        opts.add("遥控器管理 PanSou / 自定义盘搜（已自配 " + customCnt + " 个）");
+        acts.add(() -> PanSearchHub.showConfigDialog(a, a::refresh));
+        if (configSite != null) {
+            opts.add("调用当前源插件原生搜索排序");
+            acts.add(
+                    () -> {
+                        PluginDialogStyler.clearDirectDriveForward();
+                        PluginDialogStyler.watch(a);
+                        new SettingsScreen(a).accountAction("panSourceSortShow", configSite);
+                    });
+        }
+        new AppDialog.Builder(a)
+                .setTitle("网盘搜索顺序")
+                .setMessage("推荐通过微信扫码拖动排列全部盘搜源顺序并管理 PanSou / 自定义接口，关码不断联。")
+                .setItems(
+                        opts.toArray(new String[0]),
+                        (d, which) -> {
+                            if (which >= 0 && which < acts.size()) acts.get(which).run();
+                        })
+                .setNegativeButton("返回", null)
+                .show();
+    }
+
+    private void promptSyncAfterInteractiveLoginIfNeeded() {
+        if (a == null || a.isFinishing()) return;
+        a.ui.postDelayed(
+                () -> {
+                    if (a.isFinishing() || a.generation != screenTicket) return;
+                    if (NetdiskCookieSync.hasSitesNeedingSyncConfirmation(a, a.config)) {
+                        AccountPanel.requestSyncAllSources(a);
+                    }
+                },
+                450L);
     }
 
     private Button makeHeaderPill(

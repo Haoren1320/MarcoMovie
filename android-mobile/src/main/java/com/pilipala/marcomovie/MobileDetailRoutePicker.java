@@ -59,8 +59,8 @@ final class MobileDetailRoutePicker {
     static final int SITE_EMPTY = 3;
 
     private static final String CURRENT_DEPOT_ID = "__current__";
-    private static final long PER_PROBE_TIMEOUT_MS = 6000L;
-    private static final long DEPOT_STREAM_TIMEOUT_MS = 28_000L;
+    private static final long PER_PROBE_TIMEOUT_MS = 4200L;
+    private static final long DEPOT_STREAM_TIMEOUT_MS = 18_000L;
 
     interface SourceApplier {
         void apply(Cms.Site site, Cms.Video video, int preferredLineIndex, boolean userInitiated);
@@ -386,10 +386,10 @@ final class MobileDetailRoutePicker {
     }
 
     private static final Pattern NON_FEATURE_WORD_TOKEN =
-            Pattern.compile(
-                    "(?i)(?:^|[^a-z0-9])(mv|ost|ktv|reaction|amv)(?:$|[^a-z0-9])");
+            Pattern.compile("(?i)(?:^|[^a-z0-9])(mv|ost|ktv|reaction|amv)(?:$|[^a-z0-9])");
     private static final Pattern BRACKETED_MAD_TOKEN =
-            Pattern.compile("(?i)(?:\\[|【)\\s*mad\\s*(?:\\]|】)|(?:^|[^a-z0-9])mad/amv(?:$|[^a-z0-9])");
+            Pattern.compile(
+                    "(?i)(?:\\[|【)\\s*mad\\s*(?:\\]|】)|(?:^|[^a-z0-9])mad/amv(?:$|[^a-z0-9])");
     private static final Pattern SITE_MV_OR_LIVE_TAG =
             Pattern.compile(
                     "(?i)(?:^|[^\\u4e00-\\u9fa5a-z0-9])(mv|ktv|直播|直播间|音乐|电台|听书|戏曲|相声|评书)(?:$|[^\\u4e00-\\u9fa5a-z0-9])");
@@ -411,8 +411,7 @@ final class MobileDetailRoutePicker {
     private static final Pattern BRACKETED_YEAR_PATTERN =
             Pattern.compile("[\\[（(【]\\s*(?:19\\d{2}|20[0-3]\\d)\\s*[\\]）)】]");
     private static final Pattern ANY_FOUR_DIGIT_YEAR_PATTERN =
-            Pattern.compile(
-                    "(?i)(?:^|[^0-9])(19\\d{2}|20\\d{2})(?=$|[^0-9])");
+            Pattern.compile("(?i)(?:^|[^0-9])(19\\d{2}|20\\d{2})(?=$|[^0-9])");
     private static final Pattern TRAILING_RELEASE_YEAR_SUFFIX =
             Pattern.compile(
                     "(?i)([\\s._\\-·》】)\\]])(19\\d{2}|20[0-3]\\d)(?=$|[\\s._\\-·]|国语|粤语|中字|双语|hd|bd|全\\d+集)");
@@ -483,42 +482,16 @@ final class MobileDetailRoutePicker {
     }
 
     private static final String[] NON_FEATURE_TITLE_KEYWORDS = {
-        "超清mv",
-        "高清mv",
-        "主题曲",
-        "片尾曲",
-        "片头曲",
-        "插曲",
-        "推广曲",
-        "概念曲",
-        "原声带",
-        "翻唱",
-        "伴奏",
-        "纯音乐",
-        "直播中",
-        "直播间",
-        "解说",
-        "速看",
-        "一口气看完",
-        "几分钟看完",
-        "分钟看完",
-        "深度解析",
-        "剧情解析",
-        "大结局解析",
-        "影评",
-        "混剪",
-        "鬼畜",
-        "二创",
-        "发布会"
+        "超清mv", "高清mv", "主题曲", "片尾曲", "片头曲", "插曲", "推广曲", "概念曲", "原声带", "翻唱", "伴奏", "纯音乐", "直播中",
+        "直播间", "解说", "速看", "一口气看完", "几分钟看完", "分钟看完", "深度解析", "剧情解析", "大结局解析", "影评", "混剪", "鬼畜",
+        "二创", "发布会"
     };
 
     private static final String[] NON_FEATURE_EXTRA_KEYWORDS = {
         "定档预告", "终极预告", "先导预告", "预告片", "花絮", "幕后"
     };
 
-    private static final String[] NON_FEATURE_RECAP_PHRASES = {
-        "那个男人", "这个男人", "那个女人", "这个女人"
-    };
+    private static final String[] NON_FEATURE_RECAP_PHRASES = {"那个男人", "这个男人", "那个女人", "这个女人"};
 
     /**
      * Pure-JVM detector for MV/OST songs, game livestream rooms, trailers, commentary recaps, and
@@ -528,8 +501,7 @@ final class MobileDetailRoutePicker {
     static boolean isLikelyNonFeatureItem(
             String targetTitle, Cms.Video candidate, String siteName) {
         if (candidate == null) return true;
-        String targetLower =
-                targetTitle == null ? "" : targetTitle.trim().toLowerCase(Locale.ROOT);
+        String targetLower = targetTitle == null ? "" : targetTitle.trim().toLowerCase(Locale.ROOT);
         String safeSite = siteName == null ? "" : siteName.toLowerCase(Locale.ROOT);
         if (!safeSite.isEmpty() && SITE_MV_OR_LIVE_TAG.matcher(safeSite).find()) {
             return true;
@@ -574,9 +546,7 @@ final class MobileDetailRoutePicker {
                 if (line.episodes != null) {
                     totalEps += line.episodes.size();
                     for (Cms.Episode ep : line.episodes) {
-                        if (ep != null
-                                && ep.name != null
-                                && ep.name.contains("未知视频")) {
+                        if (ep != null && ep.name != null && ep.name.contains("未知视频")) {
                             hasUnknownSingleEp = true;
                         }
                     }
@@ -669,7 +639,8 @@ final class MobileDetailRoutePicker {
             String yr = m.group(1);
             int yrStart = m.start(1);
             int yrEnd = m.end(1);
-            String after = yrEnd < withoutBracketed.length() ? withoutBracketed.substring(yrEnd) : "";
+            String after =
+                    yrEnd < withoutBracketed.length() ? withoutBracketed.substring(yrEnd) : "";
             if (RELEASE_TAG_FOLLOWING_YEAR.matcher(after).find()) {
                 continue;
             }
@@ -679,7 +650,8 @@ final class MobileDetailRoutePicker {
             } catch (NumberFormatException ignored) {
                 continue;
             }
-            boolean precededBySep = yrStart > 0 && isYearDelimiter(withoutBracketed.charAt(yrStart - 1));
+            boolean precededBySep =
+                    yrStart > 0 && isYearDelimiter(withoutBracketed.charAt(yrStart - 1));
             // Separator-preceded recent release years (2020..2039) after a title like "庆余年 2024"
             // or "沙丘2 2024" are CMS metadata tags, NOT mandatory intrinsic title years.
             if (yearNum >= 2020 && yearNum <= 2039 && precededBySep) {
@@ -788,7 +760,10 @@ final class MobileDetailRoutePicker {
     }
 
     private static boolean startsWithAtNonDigitBoundary(String haystack, String prefix) {
-        if (haystack == null || prefix == null || prefix.isEmpty() || !haystack.startsWith(prefix)) {
+        if (haystack == null
+                || prefix == null
+                || prefix.isEmpty()
+                || !haystack.startsWith(prefix)) {
             return false;
         }
         boolean endsDigit = Character.isDigit(prefix.charAt(prefix.length() - 1));
@@ -822,6 +797,152 @@ final class MobileDetailRoutePicker {
             }
         }
         return false;
+    }
+
+    static final int WORK_KIND_UNKNOWN = 0;
+    static final int WORK_KIND_ANIME = 1;
+    static final int WORK_KIND_DRAMA = 2;
+    static final int WORK_KIND_MOVIE = 3;
+    static final int WORK_KIND_VARIETY = 4;
+
+    private static final Pattern WORK_ANIME_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:动漫|动画|番剧|国漫|日漫|美漫|新番|里番|国产动漫|日本动漫|欧美动漫|港台动漫|海外动漫|动画片|动画电影|b站热番|次元|animation|anime|donghua|bangumi)");
+    private static final Pattern WORK_VARIETY_PATTERN =
+            Pattern.compile("(?i)(?:综艺|真人秀|脱口秀|晚会|盛典|大陆综艺|港台综艺|日韩综艺|欧美综艺)");
+    private static final Pattern WORK_DRAMA_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:电视剧|国产剧|大陆剧|内地剧|陆剧|韩剧|韩国剧|日剧|日本剧|美剧|欧美剧|英剧|港剧|香港剧|台剧|台湾剧|港台剧|泰剧|海外剧|连续剧|剧集|短剧|真人版|真人剧)");
+    private static final Pattern WORK_MOVIE_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:电影|剧情片|动作片|喜剧片|爱情片|科幻片|恐怖片|战争片|灾难片|悬疑片|武侠片|古装片|犯罪片|奇幻片|冒险片|惊悚片|纪录片|蓝光电影|院线电影)");
+    private static final Pattern FOUR_DIGIT_YEAR_PATTERN = Pattern.compile("\\b((?:19|20)\\d{2})\\b");
+
+    /**
+     * Pure-JVM work media-kind classifier separating Anime, Live-Action TV Drama, Movie, and
+     * Variety so same-title works (e.g. 2026 Anime {@code 雪中悍刀行} vs 2021 Live-Action Drama
+     * {@code 雪中悍刀行}) never cross-contaminate across sources or caches.
+     */
+    static int classifyWorkMediaKind(Cms.Video video, String siteName) {
+        if (video == null) return WORK_KIND_UNKNOWN;
+        String curatedCat = MobileCuratedDiscovery.explicitCuratedCategoryFor(video);
+        if (MobileCuratedDiscovery.CAT_ANIME.equals(curatedCat)) return WORK_KIND_ANIME;
+        if (MobileCuratedDiscovery.CAT_VARIETY.equals(curatedCat)) return WORK_KIND_VARIETY;
+        if (MobileCuratedDiscovery.CAT_DRAMA.equals(curatedCat)) return WORK_KIND_DRAMA;
+        if (MobileCuratedDiscovery.CAT_MOVIE.equals(curatedCat)) return WORK_KIND_MOVIE;
+
+        String metaBlob =
+                (video.tag == null ? "" : video.tag)
+                        + " "
+                        + (video.genre == null ? "" : video.genre)
+                        + " "
+                        + (video.title == null ? "" : video.title)
+                        + " "
+                        + (video.remarks == null ? "" : video.remarks);
+        if (WORK_ANIME_PATTERN.matcher(metaBlob).find()) return WORK_KIND_ANIME;
+        if (WORK_VARIETY_PATTERN.matcher(metaBlob).find()) return WORK_KIND_VARIETY;
+        if (WORK_DRAMA_PATTERN.matcher(metaBlob).find()) return WORK_KIND_DRAMA;
+        if (WORK_MOVIE_PATTERN.matcher(metaBlob).find()) return WORK_KIND_MOVIE;
+
+        if (siteName != null && !siteName.trim().isEmpty()) {
+            if (WORK_ANIME_PATTERN.matcher(siteName).find()) return WORK_KIND_ANIME;
+            if (WORK_VARIETY_PATTERN.matcher(siteName).find()) return WORK_KIND_VARIETY;
+        }
+        return WORK_KIND_UNKNOWN;
+    }
+
+    /** Extracts a normalized 4-digit release year from {@code video.year} or title suffix. */
+    static int extractWorkReleaseYear(Cms.Video video) {
+        if (video == null) return 0;
+        if (video.year != null && !video.year.trim().isEmpty()) {
+            Matcher m = FOUR_DIGIT_YEAR_PATTERN.matcher(video.year);
+            if (m.find()) {
+                try {
+                    return Integer.parseInt(m.group(1));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        String ty = extractIntrinsicTitleYear(video.title);
+        if (!ty.isEmpty()) {
+            try {
+                return Integer.parseInt(ty);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Pure-JVM Anime vs Live-Action &amp; Release-Year conflict guard preventing same-title works
+     * of incompatible media kinds or eras (such as 2026 Anime {@code 雪中悍刀行} vs 2021
+     * Live-Action TV Drama {@code 雪中悍刀行}) from cross-matching.
+     */
+    static boolean hasMediaKindOrYearConflict(
+            Cms.Video targetVideo, Cms.Video candidate, String siteName) {
+        if (targetVideo == null || candidate == null) return false;
+        int targetKind = classifyWorkMediaKind(targetVideo, "");
+        int candKind = classifyWorkMediaKind(candidate, siteName);
+
+        // 1. Strict Anime <-> Live-Action Drama / Movie / Variety barrier
+        if (targetKind == WORK_KIND_ANIME
+                && (candKind == WORK_KIND_DRAMA
+                        || candKind == WORK_KIND_MOVIE
+                        || candKind == WORK_KIND_VARIETY)) {
+            return true;
+        }
+        if ((targetKind == WORK_KIND_DRAMA || targetKind == WORK_KIND_MOVIE)
+                && candKind == WORK_KIND_ANIME) {
+            return true;
+        }
+        if (targetKind == WORK_KIND_VARIETY
+                && (candKind == WORK_KIND_MOVIE || candKind == WORK_KIND_ANIME)) {
+            return true;
+        }
+        if (targetKind == WORK_KIND_DRAMA && candKind == WORK_KIND_MOVIE) {
+            return true;
+        }
+
+        // 2. Release-year era guard (skip multi-season series where Season 2+ carries later year)
+        int targetYear = extractWorkReleaseYear(targetVideo);
+        int candYear = extractWorkReleaseYear(candidate);
+        if (targetYear >= 1900 && candYear >= 1900) {
+            int diff = Math.abs(targetYear - candYear);
+            boolean multiSeason =
+                    SeasonParser.parseSeasonMeta(targetVideo.title).seasonNumber > 1
+                            || SeasonParser.parseSeasonMeta(candidate.title).seasonNumber > 1;
+            if (!multiSeason) {
+                if (targetKind == WORK_KIND_ANIME && diff >= 2) {
+                    return true;
+                }
+                if (targetKind == WORK_KIND_DRAMA && diff >= 3) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Work-aware post-detail consistency validator checking title consistency PLUS Anime vs
+     * Live-Action media kind and release-year integrity after {@code detail(id)} populates full
+     * CMS metadata ({@code vod_year}, {@code type_name}, {@code vod_class}).
+     */
+    static boolean isDetailConsistentWithTarget(
+            Cms.Video targetVideo, Cms.Video searchHit, Cms.Video detailed, String siteName) {
+        if (targetVideo == null) return detailed != null;
+        if (!isDetailConsistentWithTarget(targetVideo.title, searchHit, detailed, siteName)) {
+            return false;
+        }
+        if (hasMediaKindOrYearConflict(targetVideo, detailed, siteName)) {
+            return false;
+        }
+        // Also check merged metadata from searchHit (some spiders only populate type_name/year on
+        // the search hit rather than detailContent)
+        if (searchHit != null && hasMediaKindOrYearConflict(targetVideo, searchHit, siteName)) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -862,6 +983,33 @@ final class MobileDetailRoutePicker {
             }
         }
         return false;
+    }
+
+    /**
+     * Work-aware detail match scorer (0..145) augmenting title scoring with Anime vs Live-Action
+     * media-kind isolation and release-year alignment so same-title works never cross-match.
+     */
+    static int computeDetailMatchScore(
+            Cms.Video targetVideo, Cms.Video candidate, String siteName) {
+        if (targetVideo == null || candidate == null) return 0;
+        if (hasMediaKindOrYearConflict(targetVideo, candidate, siteName)) {
+            return 0;
+        }
+        int base = computeDetailMatchScore(targetVideo.title, candidate, siteName);
+        if (base < 60) return base;
+        int targetKind = classifyWorkMediaKind(targetVideo, "");
+        int candKind = classifyWorkMediaKind(candidate, siteName);
+        if (targetKind != WORK_KIND_UNKNOWN && candKind == targetKind) {
+            base += 25;
+        }
+        int targetYear = extractWorkReleaseYear(targetVideo);
+        int candYear = extractWorkReleaseYear(candidate);
+        if (targetYear >= 1900 && candYear >= 1900) {
+            int diff = Math.abs(targetYear - candYear);
+            if (diff == 0) base += 20;
+            else if (diff == 1) base += 8;
+        }
+        return base;
     }
 
     /**
@@ -934,10 +1082,8 @@ final class MobileDetailRoutePicker {
                         best = Math.max(best, 84);
                     }
                 } else if (containsAtNonDigitBoundary(ck, tk)) {
-                    boolean quotedExact =
-                            c.contains("《" + t + "》") || c.contains("〈" + t + "〉");
-                    if (extraChars <= maxAllowedExtra
-                            && (tk.length() >= 3 || quotedExact)) {
+                    boolean quotedExact = c.contains("《" + t + "》") || c.contains("〈" + t + "〉");
+                    if (extraChars <= maxAllowedExtra && (tk.length() >= 3 || quotedExact)) {
                         best = Math.max(best, 72);
                     }
                 } else if (containsAtNonDigitBoundary(tk, ck)) {
@@ -1107,32 +1253,92 @@ final class MobileDetailRoutePicker {
             }
 
             // Also expose other saved subscriptions (when not in private mode) as selectable
-            // sub-depots
+            // sub-depots without blocking the UI thread on disk I/O or multi-MB SHA-256 hashing.
             if (!a.privateMode && a.configStore != null) {
-                try {
-                    ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
-                    List<ConfigLibrary.Entry> entries = lib.entries();
-                    for (ConfigLibrary.Entry e : entries) {
-                        if (e == null) continue;
-                        String o = e.origin == null ? "" : e.origin.trim();
-                        if (!o.isEmpty() && !seenUrls.add(o)) continue;
-                        if (o.isEmpty() && a.config != null && a.config.raw != null) {
-                            try {
-                                if (e.digest.equals(ConfigLibrary.hash(a.config.raw))) continue;
-                            } catch (Exception ignored) {
-                            }
-                        }
-                        String label =
-                                (e.name == null || e.name.trim().isEmpty())
-                                        ? "已保存订阅"
-                                        : e.name.trim();
-                        DepotOption libOpt = new DepotOption("lib:" + e.id, label, o, false, e);
-                        depots.add(libOpt);
-                        states.put(libOpt.id, new DepotState(libOpt));
-                    }
-                } catch (Exception ignored) {
+                final ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+                final Cms.Config cfgSnap = a.config;
+                final Set<String> seenSnapshot = new LinkedHashSet<>(seenUrls);
+                List<ConfigLibrary.Entry> warmEntries = lib.peekCachedEntries();
+                boolean digestWarm =
+                        cfgSnap == null
+                                || cfgSnap.raw == null
+                                || (cfgSnap.cachedRawDigest != null
+                                        && !cfgSnap.cachedRawDigest.isEmpty());
+                if (warmEntries != null && digestWarm) {
+                    appendSavedLibraryDepots(
+                            warmEntries,
+                            cfgSnap != null ? cfgSnap.cachedRawDigest : "",
+                            seenSnapshot);
+                } else if (!a.isTerminating() && a.worker != null && !a.worker.isShutdown()) {
+                    pendingAsyncDepots = true;
+                    a.worker.execute(
+                            () -> {
+                                List<ConfigLibrary.Entry> loaded = null;
+                                String activeDigest = "";
+                                try {
+                                    loaded = lib.entries();
+                                    activeDigest = cfgSnap != null ? cfgSnap.rawDigest() : "";
+                                } catch (Exception ignored) {
+                                }
+                                final List<ConfigLibrary.Entry> finalLoaded = loaded;
+                                final String finalDigest = activeDigest;
+                                a.ui.post(
+                                        () -> {
+                                            pendingAsyncDepots = false;
+                                            if (!isAlive()) return;
+                                            boolean added =
+                                                    appendSavedLibraryDepots(
+                                                            finalLoaded, finalDigest, seenSnapshot);
+                                            if (added) {
+                                                notifyUi();
+                                            }
+                                            if (deferredCascadePending && !hasPresentedPlayable) {
+                                                deferredCascadePending = false;
+                                                maybeCascadeNextDepot(
+                                                        null,
+                                                        deferredCascadeAutoApply,
+                                                        true,
+                                                        deferredCascadeExcludeSiteKey);
+                                            }
+                                        });
+                            });
                 }
             }
+        }
+
+        private volatile boolean pendingAsyncDepots;
+        private boolean deferredCascadePending;
+        private boolean deferredCascadeAutoApply;
+        private String deferredCascadeExcludeSiteKey;
+
+        boolean hasExtraOrPendingDepots() {
+            return depots.size() > 1 || pendingAsyncDepots;
+        }
+
+        private boolean appendSavedLibraryDepots(
+                List<ConfigLibrary.Entry> entries, String activeDigest, Set<String> seenUrls) {
+            if (entries == null || entries.isEmpty()) return false;
+            boolean addedAny = false;
+            for (ConfigLibrary.Entry e : entries) {
+                if (e == null) continue;
+                String optId = "lib:" + e.id;
+                if (states.containsKey(optId)) continue;
+                String o = e.origin == null ? "" : e.origin.trim();
+                if (!o.isEmpty() && !seenUrls.add(o)) continue;
+                if (o.isEmpty()
+                        && activeDigest != null
+                        && !activeDigest.isEmpty()
+                        && activeDigest.equals(e.digest)) {
+                    continue;
+                }
+                String label =
+                        (e.name == null || e.name.trim().isEmpty()) ? "已保存订阅" : e.name.trim();
+                DepotOption libOpt = new DepotOption(optId, label, o, false, e);
+                depots.add(libOpt);
+                states.put(libOpt.id, new DepotState(libOpt));
+                addedAny = true;
+            }
+            return addedAny;
         }
 
         boolean isAlive() {
@@ -1214,7 +1420,7 @@ final class MobileDetailRoutePicker {
             if (st == null) return;
             List<CuratedSourceRace.Match> cachedMatches =
                     CuratedSourceRace.getAllCached(
-                            context.engineEpoch, st.option.id, targetVideo.title);
+                            context.engineEpoch, st.option.id, targetVideo);
             if (cachedMatches.isEmpty()) return;
             boolean added = false;
             for (CuratedSourceRace.Match cm : cachedMatches) {
@@ -1255,7 +1461,7 @@ final class MobileDetailRoutePicker {
             // Hydrate multi-match cache immediately for 0ms visual feedback
             List<CuratedSourceRace.Match> cachedMatches =
                     CuratedSourceRace.getAllCached(
-                            context.engineEpoch, st.option.id, targetVideo.title);
+                            context.engineEpoch, st.option.id, targetVideo);
             if (!cachedMatches.isEmpty()) {
                 for (CuratedSourceRace.Match cm : cachedMatches) {
                     if (cm == null
@@ -1363,7 +1569,12 @@ final class MobileDetailRoutePicker {
                 final boolean cascadeIfEmpty,
                 final String excludeSiteKey) {
             launchDepotStreamWave(
-                    st, autoApplyFirst, forceReplaceExisting, cascadeIfEmpty, excludeSiteKey, false);
+                    st,
+                    autoApplyFirst,
+                    forceReplaceExisting,
+                    cascadeIfEmpty,
+                    excludeSiteKey,
+                    false);
         }
 
         private void launchDepotStreamWave(
@@ -1397,22 +1608,25 @@ final class MobileDetailRoutePicker {
             final List<Cms.Site> toProbe = new ArrayList<>();
             final boolean deferNetdiskFallbackWave;
             if (includeDeferredNetdiskSites) {
-                toProbe.addAll(netdiskSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(netdiskSites));
                 deferNetdiskFallbackWave = false;
             } else if (!autoApplyFirst && !anyNetdiskReady) {
                 // Route popover list discovery when user has configured zero netdisks: probe
                 // direct VOD sites automatically; leave netdisk spiders clickable on demand so
                 // background detailContent never spams third-party cookie prompts.
-                toProbe.addAll(directSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(directSites));
                 deferNetdiskFallbackWave = false;
-            } else if (autoApplyFirst && !quarkReady && !directSites.isEmpty() && !netdiskSites.isEmpty()) {
+            } else if (autoApplyFirst
+                    && !quarkReady
+                    && !directSites.isEmpty()
+                    && !netdiskSites.isEmpty()) {
                 // Curated card resolution without Quark configured: race direct VOD sources first;
                 // only fall back to netdisk sources if direct sources yield 0 matches.
-                toProbe.addAll(directSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(directSites));
                 deferNetdiskFallbackWave = true;
             } else {
-                toProbe.addAll(directSites);
-                toProbe.addAll(netdiskSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(directSites));
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(netdiskSites));
                 deferNetdiskFallbackWave = false;
             }
 
@@ -1439,9 +1653,7 @@ final class MobileDetailRoutePicker {
             final CuratedSourceRace.Match[] deferredUnconfiguredMatch = {null};
             final long[] lastProgressUiPostAtMs = {0L};
             st.cancelActiveWave();
-            if (!isAlive()
-                    || a.raceCoord.isShutdown()
-                    || a.details.isShutdown()) {
+            if (!isAlive() || a.raceCoord.isShutdown() || a.details.isShutdown()) {
                 st.searching = false;
                 return;
             }
@@ -1478,7 +1690,7 @@ final class MobileDetailRoutePicker {
                                         CuratedSourceRace.putMultiCached(
                                                 context.engineEpoch,
                                                 st.option.id,
-                                                targetVideo.title,
+                                                targetVideo,
                                                 match);
                                         boolean readyDirectOrAuth =
                                                 isPlayableWithoutUnconfiguredNetdisk(
@@ -1487,12 +1699,12 @@ final class MobileDetailRoutePicker {
                                             if (readyDirectOrAuth
                                                     || CuratedSourceRace.getCached(
                                                                     context.engineEpoch,
-                                                                    targetVideo.title,
+                                                                    targetVideo,
                                                                     a.config)
                                                             == null) {
                                                 CuratedSourceRace.putCached(
                                                         context.engineEpoch,
-                                                        targetVideo.title,
+                                                        targetVideo,
                                                         match);
                                             }
                                         }
@@ -1651,6 +1863,12 @@ final class MobileDetailRoutePicker {
                     return;
                 }
             }
+            if (pendingAsyncDepots) {
+                deferredCascadePending = true;
+                deferredCascadeAutoApply = autoApplyFirst;
+                deferredCascadeExcludeSiteKey = excludeSiteKey;
+                return;
+            }
             if (!hasPresentedPlayable && observer != null) {
                 observer.onCuratedStreamExhausted(this);
             }
@@ -1707,7 +1925,7 @@ final class MobileDetailRoutePicker {
                         if (finalHit != null) {
                             recordMatch(st, finalHit, site.key);
                             CuratedSourceRace.putMultiCached(
-                                    context.engineEpoch, st.option.id, targetVideo.title, finalHit);
+                                    context.engineEpoch, st.option.id, targetVideo, finalHit);
                         } else {
                             synchronized (st) {
                                 st.siteStatus.put(site.key, SITE_EMPTY);
@@ -1741,6 +1959,12 @@ final class MobileDetailRoutePicker {
                     r.run();
                 } catch (Exception ignored) {
                 }
+            }
+        }
+
+        void pauseBackgroundWavesForPlayback() {
+            for (DepotState st : states.values()) {
+                st.cancelActiveWave();
             }
         }
 
@@ -1798,6 +2022,102 @@ final class MobileDetailRoutePicker {
     // Ceramic Cascading Popover / Bubble UI (子仓 → 片源 → 线路)
     // =========================================================================
 
+    private static void raceFastestVodSourceAndApply(
+            final MainActivity a,
+            final DetailRouteSession session,
+            final String depotId,
+            final Dialog dialog) {
+        if (a == null || session == null) return;
+        DepotState st = session.stateFor(depotId);
+        List<CuratedSourceRace.Match> matches =
+                st != null
+                        ? st.snapshotMatchedSources()
+                        : Collections.<CuratedSourceRace.Match>emptyList();
+        if (matches.isEmpty()) {
+            a.toast("正在汇聚同源线路，请稍候再点测速优选");
+            return;
+        }
+        int targetEpIdx = 0;
+        if (a.activeLine != null && a.activeEpisode != null && a.activeLine.episodes != null) {
+            int found = a.activeLine.episodes.indexOf(a.activeEpisode);
+            if (found >= 0) targetEpIdx = found;
+        }
+        final List<CuratedSourceRace.Match> candMatches = new ArrayList<>();
+        final List<Integer> candLineIndices = new ArrayList<>();
+        final List<FastStreamRacer.Candidate> raceCands = new ArrayList<>();
+
+        for (CuratedSourceRace.Match m : matches) {
+            if (m == null
+                    || m.site == null
+                    || m.video == null
+                    || m.video.lines == null
+                    || !m.site.supported()) {
+                continue;
+            }
+            for (int li = 0; li < m.video.lines.size(); li++) {
+                if (raceCands.size() >= 8) break;
+                Cms.Line ln = m.video.lines.get(li);
+                if (ln == null || ln.episodes == null || ln.episodes.isEmpty()) continue;
+                int epIdx = Math.min(targetEpIdx, ln.episodes.size() - 1);
+                Cms.Episode ep = ln.episodes.get(epIdx);
+                if (ep == null || ep.url == null) continue;
+                String rw = LocalProxy.rewrite(ep.url);
+                if (Cms.isDirectStreamUrl(rw) && !Cms.isNetdiskSharePage(rw) && Cms.isHttp(rw)) {
+                    int slot = raceCands.size();
+                    candMatches.add(m);
+                    candLineIndices.add(li);
+                    raceCands.add(new FastStreamRacer.Candidate(slot, rw, ep.headers));
+                    break;
+                }
+            }
+            if (raceCands.size() >= 8) break;
+        }
+
+        if (raceCands.isEmpty()) {
+            // Fall back to lowest EMA site latency among extension/spider matches
+            CuratedSourceRace.Match bestMatch = matches.get(0);
+            if (dialog != null && dialog.isShowing()) dialog.dismiss();
+            session.applier.apply(bestMatch.site, bestMatch.video, 0, true);
+            a.toast("已优选响应最快片源：" + cleanSiteDisplayName(bestMatch.site.name));
+            return;
+        }
+
+        a.toast("正在并发测速 " + raceCands.size() + " 条同源直连线路…");
+        FastStreamRacer.executeAsync(
+                () -> {
+                    List<FastStreamRacer.ProbeResult> results =
+                            FastStreamRacer.probeAllConcurrently(raceCands, 1500L, null);
+                    FastStreamRacer.ProbeResult best = null;
+                    for (FastStreamRacer.ProbeResult r : results) {
+                        if (r != null && r.ok && (best == null || r.latencyMs < best.latencyMs)) {
+                            best = r;
+                        }
+                    }
+                    final FastStreamRacer.ProbeResult winner = best;
+                    a.ui.post(
+                            () -> {
+                                if (a.isFinishing() || !session.isAlive()) return;
+                                if (winner == null
+                                        || winner.index < 0
+                                        || winner.index >= candMatches.size()) {
+                                    a.toast("测速完成：直连源响应较慢，可切换其他片源尝试");
+                                    return;
+                                }
+                                CuratedSourceRace.Match winMatch = candMatches.get(winner.index);
+                                int winLineIdx = candLineIndices.get(winner.index);
+                                if (dialog != null && dialog.isShowing()) dialog.dismiss();
+                                session.applier.apply(
+                                        winMatch.site, winMatch.video, winLineIdx, true);
+                                a.toast(
+                                        "已切换至最快源："
+                                                + cleanSiteDisplayName(winMatch.site.name)
+                                                + " ("
+                                                + winner.latencyMs
+                                                + "ms)");
+                            });
+                });
+    }
+
     static void showPopover(
             final MainActivity a,
             final DetailRouteSession session,
@@ -1819,17 +2139,31 @@ final class MobileDetailRoutePicker {
 
         int screenW = Math.max(a.dp(320), a.windowWidth());
         int screenH = Math.max(a.dp(500), a.windowHeight());
-        int cardW = Math.min(a.dp(460), screenW - a.dp(24));
-        int maxCardH = Math.round(screenH * 0.78f);
+        int cardW = MobileBottomSheet.boundedWidth(screenW, a.dp(16), a.dp(520));
+        int maxCardH = MobileBottomSheet.computeMaxSheetHeightPx(screenH);
 
-        // Ceramic Floating Bubble Card
+        // Unified Bottom-Sheet Route Drawer Card (100% consistent with MobileBottomSheet chrome)
         final LinearLayout card = a.vertical();
         card.setTag("detail-route-popover");
-        card.setBackground(MobileTheme.ceramicCardBg(a, 24f));
-        UiCompat.setElevation(card, a.dp(p.isDark ? 12f : 10f));
-        card.setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(14));
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(p.bgSheet);
+        float topR = a.dp(28f);
+        sheetBg.setCornerRadii(new float[] {topR, topR, topR, topR, 0f, 0f, 0f, 0f});
+        sheetBg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x26FFFFFF : 0x140F172A);
+        card.setBackground(sheetBg);
+        UiCompat.setElevation(card, a.dp(p.isDark ? 18f : 14f));
+        int botPad = Math.max(a.dp(18), a.navigationBarHeight() + a.dp(14));
+        card.setPadding(a.dp(18), a.dp(10), a.dp(18), botPad);
         card.setClickable(true);
-        card.setOnClickListener(v -> {}); // consume taps inside bubble
+        card.setOnClickListener(v -> {}); // consume taps inside sheet
+
+        // Top sheet drag-indicator pill
+        View grabber = new View(a);
+        grabber.setBackground(a.bg(p.isDark ? 0x3DFFFFFF : 0x260F172A, 999));
+        LinearLayout.LayoutParams grabLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(4));
+        grabLp.gravity = Gravity.CENTER_HORIZONTAL;
+        grabLp.bottomMargin = a.dp(12);
+        card.addView(grabber, grabLp);
 
         // Selected state inside popover
         final String[] selectedDepotId = {session.activeDepotId()};
@@ -1845,11 +2179,11 @@ final class MobileDetailRoutePicker {
         LinearLayout header = a.row();
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleCol = a.vertical();
-        TextView titleTv = a.text("切换片源与线路", 16f, MobileTheme.ceramicControlInk(p));
+        TextView titleTv = a.text("切换片源与线路", 17f, p.textPrimary);
         titleTv.setTypeface(null, Typeface.BOLD);
         titleCol.addView(titleTv);
 
-        final TextView subtitleTv = a.text("", 11.5f, MobileTheme.ceramicControlSubInk(p));
+        final TextView subtitleTv = a.text("", 12f, p.textSecondary);
         subtitleTv.setTag("detail-route-status");
         subtitleTv.setSingleLine(true);
         subtitleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -1857,12 +2191,26 @@ final class MobileDetailRoutePicker {
         titleCol.addView(subtitleTv);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        // 1-tap concurrent fastest-route speed probe across matched direct-URL routes & sources
+        TextView speedRaceBtn = a.text("测速优选", 12f, p.accent);
+        speedRaceBtn.setTag("detail-route-speed-race");
+        speedRaceBtn.setTypeface(null, Typeface.BOLD);
+        speedRaceBtn.setPadding(a.dp(11), a.dp(6), a.dp(11), a.dp(6));
+        speedRaceBtn.setBackground(MobileTheme.ohosDetailChipBg(a, true, 999f));
+        MobileMotion.bindPress(speedRaceBtn, 0.96f);
+        speedRaceBtn.setOnClickListener(
+                v -> raceFastestVodSourceAndApply(a, session, selectedDepotId[0], dialog));
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(-2, -2);
+        srLp.rightMargin = a.dp(6);
+        header.addView(speedRaceBtn, srLp);
+
         // Compact secondary keyword-search shortcut (never auto-triggered!)
-        TextView manualSearchBtn = a.text("搜关键词", 11.5f, MobileTheme.ceramicControlSubInk(p));
+        TextView manualSearchBtn = a.text("全源搜索", 12f, p.textPrimary);
         manualSearchBtn.setTag("detail-route-manual-search");
-        manualSearchBtn.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
-        manualSearchBtn.setBackground(MobileTheme.ceramicChipBg(a, false, 999f));
-        MobileMotion.bindPress(manualSearchBtn, 0.94f);
+        manualSearchBtn.setTypeface(null, Typeface.BOLD);
+        manualSearchBtn.setPadding(a.dp(11), a.dp(6), a.dp(11), a.dp(6));
+        manualSearchBtn.setBackground(MobileTheme.ohosDetailChipBg(a, false, 999f));
+        MobileMotion.bindPress(manualSearchBtn, 0.96f);
         manualSearchBtn.setOnClickListener(
                 v -> {
                     dialog.dismiss();
@@ -1874,18 +2222,18 @@ final class MobileDetailRoutePicker {
 
         FrameLayout closeBtn = new FrameLayout(a);
         closeBtn.setContentDescription("关闭");
-        closeBtn.setBackground(MobileTheme.ceramicChipBg(a, false, 999f));
+        closeBtn.setBackground(MobileTheme.ohosDetailChipBg(a, false, 999f));
         MobileIcons.IconView closeIc =
-                MobileIcons.create(a, MobileIcons.IC_CLOSE, 14f, MobileTheme.ceramicControlInk(p));
+                MobileIcons.create(a, MobileIcons.IC_CLOSE, 14f, p.textSecondary);
         closeBtn.addView(closeIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
-        MobileMotion.bindPress(closeBtn, 0.90f);
+        MobileMotion.bindPress(closeBtn, 0.96f);
         closeBtn.setOnClickListener(v -> dialog.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(a.dp(32), a.dp(32)));
         card.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(card, 12);
+        a.gap(card, 14);
 
         // --- Tier 1: 子仓 (Sub-depot) ---
-        TextView depotHdr = a.text("子仓", 12f, MobileTheme.ceramicControlSubInk(p));
+        TextView depotHdr = a.text("仓库", 12f, p.textSecondary);
         depotHdr.setTypeface(null, Typeface.BOLD);
         card.addView(depotHdr);
         a.gap(card, 6);
@@ -1902,10 +2250,10 @@ final class MobileDetailRoutePicker {
         // --- Tier 2: 片源 (Source / Site) ---
         LinearLayout siteHdrRow = a.row();
         siteHdrRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView siteHdr = a.text("片源", 12f, MobileTheme.ceramicControlSubInk(p));
+        TextView siteHdr = a.text("片源", 12f, p.textSecondary);
         siteHdr.setTypeface(null, Typeface.BOLD);
         siteHdrRow.addView(siteHdr, new LinearLayout.LayoutParams(0, -2, 1f));
-        final TextView siteHintTv = a.text("优先展示已拉取", 11f, MobileTheme.ceramicControlSubInk(p));
+        final TextView siteHintTv = a.text("优先展示已拉取", 11f, p.textTertiary);
         siteHdrRow.addView(siteHintTv);
         card.addView(siteHdrRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(card, 6);
@@ -1920,7 +2268,7 @@ final class MobileDetailRoutePicker {
         a.gap(card, 12);
 
         // --- Tier 3: 线路 (Lines / Routes) ---
-        final TextView lineHdr = a.text("可用线路", 12f, MobileTheme.ceramicControlSubInk(p));
+        final TextView lineHdr = a.text("可用线路", 12f, p.textSecondary);
         lineHdr.setTypeface(null, Typeface.BOLD);
         card.addView(lineHdr);
         a.gap(card, 6);
@@ -1932,21 +2280,21 @@ final class MobileDetailRoutePicker {
         lineScroll.addView(lineList, new ScrollView.LayoutParams(-1, -2));
         LinearLayout.LayoutParams lsLp =
                 new LinearLayout.LayoutParams(
-                        -1, Math.min(a.dp(250), Math.round(maxCardH * 0.42f)));
+                        -1, Math.min(a.dp(260), Math.round(maxCardH * 0.42f)));
         card.addView(lineScroll, lsLp);
         a.gap(card, 12);
 
         // --- Bottom Primary Action CTA (Default All-Routes Pull) ---
-        final TextView primaryCta = a.text("拉取全部匹配线路", 13.5f, p.accentOnFill);
+        final TextView primaryCta = a.text("拉取全部匹配线路", 14f, p.accentOnFill);
         primaryCta.setTag("detail-route-pull-all");
         primaryCta.setTypeface(null, Typeface.BOLD);
         primaryCta.setGravity(Gravity.CENTER);
         primaryCta.setSingleLine(true);
         primaryCta.setEllipsize(TextUtils.TruncateAt.END);
-        primaryCta.setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11));
-        primaryCta.setBackground(MobileTheme.accentPillBg(a, 14f));
-        MobileMotion.bindPress(primaryCta, 0.97f);
-        card.addView(primaryCta, new LinearLayout.LayoutParams(-1, a.dp(44)));
+        primaryCta.setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12));
+        primaryCta.setBackground(MobileTheme.ohosDetailPrimaryPlayBg(a));
+        MobileMotion.bindPress(primaryCta, 0.96f);
+        card.addView(primaryCta, new LinearLayout.LayoutParams(-1, a.dp(46)));
 
         final Runnable[] renderRef = {null};
         renderRef[0] =
@@ -1976,11 +2324,7 @@ final class MobileDetailRoutePicker {
                                 "已拉取 " + matchedSrc + " 个可用源 · 共 " + matchedLines + " 条线路");
                     } else {
                         subtitleTv.setText(
-                                "「"
-                                        + st.option.name
-                                        + "」共 "
-                                        + st.searchableSiteCount()
-                                        + " 个可搜源");
+                                "「" + st.option.name + "」共 " + st.searchableSiteCount() + " 个可搜源");
                     }
 
                     // 1. Render Tier 1: Sub-depots
@@ -1991,16 +2335,12 @@ final class MobileDetailRoutePicker {
                         boolean sel = opt.id.equals(st.option.id);
                         int hitCnt = ds == null ? 0 : ds.matchedSourceCount();
                         String label = opt.name + (hitCnt > 0 ? (" · " + hitCnt) : "");
-                        TextView pill =
-                                a.text(
-                                        label,
-                                        12.5f,
-                                        sel ? p.accent : MobileTheme.ceramicControlInk(p));
+                        TextView pill = a.text(label, 12.5f, sel ? p.accent : p.textPrimary);
                         pill.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
                         pill.setSingleLine(true);
                         pill.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
-                        pill.setBackground(MobileTheme.ceramicChipBg(a, sel, 999f));
-                        MobileMotion.bindPress(pill, 0.94f);
+                        pill.setBackground(MobileTheme.ohosDetailChipBg(a, sel, 999f));
+                        MobileMotion.bindPress(pill, 0.96f);
                         pill.setOnClickListener(
                                 v -> {
                                     selectedDepotId[0] = opt.id;
@@ -2020,12 +2360,12 @@ final class MobileDetailRoutePicker {
                             a.text(
                                     matchedSrc > 0 ? ("全部源 (" + matchedSrc + ")") : "全部源",
                                     12f,
-                                    allSitesSelected ? p.accent : MobileTheme.ceramicControlInk(p));
+                                    allSitesSelected ? p.accent : p.textPrimary);
                     allChip.setTypeface(null, allSitesSelected ? Typeface.BOLD : Typeface.NORMAL);
                     allChip.setSingleLine(true);
                     allChip.setPadding(a.dp(11), a.dp(6), a.dp(11), a.dp(6));
-                    allChip.setBackground(MobileTheme.ceramicChipBg(a, allSitesSelected, 999f));
-                    MobileMotion.bindPress(allChip, 0.94f);
+                    allChip.setBackground(MobileTheme.ohosDetailChipBg(a, allSitesSelected, 999f));
+                    MobileMotion.bindPress(allChip, 0.96f);
                     allChip.setOnClickListener(
                             v -> {
                                 selectedSiteKey[0] = "";
@@ -2052,7 +2392,7 @@ final class MobileDetailRoutePicker {
                         LinearLayout chip = a.row();
                         chip.setGravity(Gravity.CENTER_VERTICAL);
                         chip.setPadding(a.dp(10), a.dp(6), a.dp(11), a.dp(6));
-                        chip.setBackground(MobileTheme.ceramicChipBg(a, sel, 999f));
+                        chip.setBackground(MobileTheme.ohosDetailChipBg(a, sel, 999f));
 
                         View dot = new View(a);
                         GradientDrawable dotBg = new GradientDrawable();
@@ -2068,7 +2408,7 @@ final class MobileDetailRoutePicker {
                                 a.text(
                                         cleanSiteDisplayName(m.site.name) + " · " + lCnt,
                                         12f,
-                                        sel ? p.accent : MobileTheme.ceramicControlInk(p));
+                                        sel ? p.accent : p.textPrimary);
                         tv.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
                         tv.setSingleLine(true);
                         chip.addView(tv);
@@ -2338,8 +2678,7 @@ final class MobileDetailRoutePicker {
 
         FrameLayout.LayoutParams cardLp =
                 new FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardLp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
-        cardLp.topMargin = Math.max(a.dp(72), Math.round(screenH * 0.11f));
+        cardLp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
         rootBackdrop.addView(card, cardLp);
 
         dialog.setContentView(
@@ -2360,25 +2699,21 @@ final class MobileDetailRoutePicker {
         dialog.show();
         renderRef[0].run();
 
-        // Smooth Ceramic bubble pop-in motion (honors reduced motion)
+        // Unified MobileBottomSheet slide-up entrance motion (honors reduced motion)
         if (!MobileMotion.isReduced(a)) {
             rootBackdrop.setAlpha(0f);
             card.setAlpha(0f);
-            card.setScaleX(0.94f);
-            card.setScaleY(0.94f);
-            card.setTranslationY(-a.dp(14));
+            card.setTranslationY(a.dp(56));
             rootBackdrop
                     .animate()
                     .alpha(1f)
-                    .setDuration(180L)
+                    .setDuration(200L)
                     .setInterpolator(MotionTokens.createStandardInterpolator())
                     .start();
             card.animate()
                     .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
                     .translationY(0f)
-                    .setDuration(240L)
+                    .setDuration(280L)
                     .setInterpolator(MotionTokens.createDecelerateInterpolator())
                     .start();
         }
@@ -2396,7 +2731,7 @@ final class MobileDetailRoutePicker {
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(a.dp(12), a.dp(10), a.dp(10), a.dp(10));
-        row.setBackground(MobileTheme.ceramicChipBg(a, active, 14f));
+        row.setBackground(MobileTheme.ohosDetailChipBg(a, active, 14f));
         MobileMotion.bindPress(row, 0.98f);
 
         View dot = new View(a);
@@ -2408,14 +2743,13 @@ final class MobileDetailRoutePicker {
         dlp.rightMargin = a.dp(9);
         row.addView(dot, dlp);
 
-        TextView nameTv = a.text(title, 13f, active ? p.accent : MobileTheme.ceramicControlInk(p));
+        TextView nameTv = a.text(title, 13.5f, active ? p.accent : p.textPrimary);
         nameTv.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(nameTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView epTv =
-                a.text(epBadge, 11.5f, active ? p.accent : MobileTheme.ceramicControlSubInk(p));
+        TextView epTv = a.text(epBadge, 11.5f, active ? p.accent : p.textSecondary);
         epTv.setPadding(a.dp(6), 0, a.dp(4), 0);
         row.addView(epTv);
 
@@ -2432,7 +2766,7 @@ final class MobileDetailRoutePicker {
         if (onManage != null) {
             TextView manageTv = a.text("管理", 11f, MobileTheme.ceramicControlSubInk(p));
             manageTv.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-            manageTv.setBackground(MobileTheme.subtleBg(a, 999f));
+            manageTv.setBackground(MobileTheme.pillBg(a, false, 999));
             manageTv.setOnClickListener(v -> onManage.run());
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
             mlp.leftMargin = a.dp(6);

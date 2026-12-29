@@ -140,6 +140,8 @@ final class Prefs {
     static final String LOUDNESS_BOOST = "loudness_boost";
     static final String WEBVIEW_JS_FALLBACK = "webview_js_fallback";
     static final String NATIVE_PYTHON_ENABLED = "native_python_enabled";
+    static final String CATPAW_NODE_ENABLED = "catpaw_node_enabled";
+    static final String JS_DRPY_ENABLED = "js_drpy_enabled";
     static final String MPV_UNSAFE_DIRECT_CODECS = "mpv_unsafe_direct_codecs";
     static final String SUBSCRIPTION_AUTO_UPDATE = "subscription_auto_update";
     static final String SUBSCRIPTION_LAST_AUTO_UPDATE = "subscription_last_auto_update";
@@ -176,6 +178,7 @@ final class Prefs {
     static final String PLAYER_ARTISTIC_WATERMARK_MODE = "player_artistic_watermark_mode";
     static final String PLAYER_ARTISTIC_WATERMARK_POS = "player_artistic_watermark_pos";
     static final String PLAYER_ARTISTIC_WATERMARK_SCALE = "player_artistic_watermark_scale";
+    static final String MINI_PLAYER_ARTISTIC_TITLE_SCALE = "mini_player_artistic_title_scale";
     static final String UPDATE_PREFER_GITHUB = "update_prefer_github";
     static final String MINI_PROGRESS_BAR = "mini_progress_bar";
     static final String BACKGROUND_PLAY = "background_play";
@@ -210,6 +213,16 @@ final class Prefs {
     static final String HISTORY_CROSS_SOURCE_MERGE = "history_cross_source_merge";
     static final String FOLDABLE_TABLETOP_SPLIT_HUD = "foldable_tabletop_split_hud";
     static final String LIBRARY_HISTORY_LAYOUT = "library_history_layout";
+    static final String LIBRARY_FAVORITES_LAYOUT = "library_favorites_layout";
+    static final String FAVORITES_STACK_SPREAD_PERMILLE = "favorites_stack_spread_permille";
+    static final String DETAIL_EPISODE_STYLE = "detail_episode_style";
+    static final String DETAIL_EPISODE_COLUMNS = "detail_episode_columns";
+    static final String DETAIL_EPISODE_FLOW = "detail_episode_flow";
+    static final String DETAIL_EPISODE_ROWS = "detail_episode_rows";
+    static final String DYNAMIC_PILL_SWIPE_MODE = "dynamic_pill_swipe_mode";
+    static final String WALLET_SPREAD_MODE = "wallet_spread_mode";
+    static final String WALLET_SPREAD_PERMILLE = "wallet_spread_permille";
+    static final String MOTION_INTERPOLATION_MODE = "motion_interpolation_mode";
     static final String DETAIL_RATING_DOUBAN = "detail_rating_douban";
     static final String DETAIL_RATING_TMDB = "detail_rating_tmdb";
     static final String DETAIL_RATING_MDBLIST = "detail_rating_mdblist";
@@ -218,6 +231,9 @@ final class Prefs {
     static final String MEDIA_BADGE_HIDE_PARTIAL = "media_badge_hide_partial";
     static final String MEDIA_BADGE_SHOW_IN_PLAYER = "media_badge_show_in_player";
     static final String MEDIA_BADGE_FOLLOW_PLAYER_CONTROLS = "media_badge_follow_player_controls";
+    static final String CLOUD_TRANSFER_PROMPTED = "cloud_transfer_prompted";
+    static final String CLOUD_TRANSFER_AUTO = "cloud_transfer_auto";
+    static final String CLOUD_TRANSFER_CLEANUP_DEFAULT = "cloud_transfer_cleanup_default";
     static final String MEDIA_BADGE_SHOW_IN_CARDS = "media_badge_show_in_cards";
     static final String MEDIA_BADGE_ACTIVE_PACK = "media_badge_active_pack";
     static final String MEDIA_BADGE_IMPORTED_PACKS = "media_badge_imported_packs";
@@ -227,7 +243,11 @@ final class Prefs {
     static final String SECRET_AI_API_KEY = "ai_api_key";
     static final String SECRET_MDBLIST_API_KEY = "mdblist_api_key";
     static final String SECRET_TRAKT_CLIENT_ID = "trakt_client_id";
+    static final String SECRET_TRAKT_CLIENT_SECRET = "trakt_client_secret";
     static final String SECRET_TRAKT_TOKEN = "trakt_access_token";
+    static final String SECRET_TRAKT_REFRESH_TOKEN = "trakt_refresh_token";
+    static final String SECRET_TRAKT_USERNAME = "trakt_username";
+    static final String SECRET_TRAKT_EXPIRES_AT = "trakt_token_expires_at";
     static final String SECRET_BANGUMI_TOKEN = "bangumi_access_token";
     static final String SECRET_BANGUMI_USERNAME = "bangumi_username";
     static final String SECRET_DOUBAN_COOKIE = "douban_cookie";
@@ -361,6 +381,16 @@ final class Prefs {
         HISTORY_CROSS_SOURCE_MERGE,
         FOLDABLE_TABLETOP_SPLIT_HUD,
         LIBRARY_HISTORY_LAYOUT,
+        LIBRARY_FAVORITES_LAYOUT,
+        FAVORITES_STACK_SPREAD_PERMILLE,
+        DETAIL_EPISODE_STYLE,
+        DETAIL_EPISODE_COLUMNS,
+        DETAIL_EPISODE_FLOW,
+        DETAIL_EPISODE_ROWS,
+        DYNAMIC_PILL_SWIPE_MODE,
+        WALLET_SPREAD_MODE,
+        WALLET_SPREAD_PERMILLE,
+        MOTION_INTERPOLATION_MODE,
         DETAIL_RATING_DOUBAN,
         DETAIL_RATING_TMDB,
         DETAIL_RATING_MDBLIST,
@@ -538,6 +568,16 @@ final class Prefs {
         mr.put(DANMAKU_OPACITY, new int[] {0, 100});
         mr.put(DANMAKU_SPEED, new int[] {0, 2});
         mr.put(LIBRARY_HISTORY_LAYOUT, new int[] {0, 3});
+        mr.put(LIBRARY_FAVORITES_LAYOUT, new int[] {0, 3});
+        mr.put(FAVORITES_STACK_SPREAD_PERMILLE, new int[] {0, 1000});
+        mr.put(DETAIL_EPISODE_STYLE, new int[] {0, 2});
+        mr.put(DETAIL_EPISODE_COLUMNS, new int[] {0, 6});
+        mr.put(DETAIL_EPISODE_FLOW, new int[] {0, 1});
+        mr.put(DETAIL_EPISODE_ROWS, new int[] {1, 4});
+        mr.put(DYNAMIC_PILL_SWIPE_MODE, new int[] {0, 2});
+        mr.put(WALLET_SPREAD_MODE, new int[] {0, 2});
+        mr.put(WALLET_SPREAD_PERMILLE, new int[] {0, 1000});
+        mr.put(MOTION_INTERPOLATION_MODE, new int[] {0, 2});
         mr.put(LIVE_STALL_SWITCH_SECONDS, new int[] {0, 60});
         MOBILE_INT_RANGES = Collections.unmodifiableMap(mr);
     }
@@ -564,6 +604,22 @@ final class Prefs {
 
     static int clampGlowPreset(int preset) {
         return Math.max(0, Math.min(6, preset));
+    }
+
+    static int clampMotionInterpolationMode(int mode) {
+        return Math.max(0, Math.min(2, mode));
+    }
+
+    static String motionInterpolationShortLabel(int mode) {
+        switch (clampMotionInterpolationMode(mode)) {
+            case 1:
+                return "标准 60 帧";
+            case 2:
+                return "丝滑 60 帧";
+            case 0:
+            default:
+                return "已关闭";
+        }
     }
 
     static int clampRgb24(int rgb) {
@@ -596,7 +652,12 @@ final class Prefs {
         if (PLAY_SPEED.equals(key)) {
             if (value instanceof Number) {
                 float speed = ((Number) value).floatValue();
-                if (speed >= .5f && speed <= 2f) return speed;
+                if (!Float.isNaN(speed)
+                        && !Float.isInfinite(speed)
+                        && speed >= 0.5f
+                        && speed <= 5.0f) {
+                    return Math.round(speed * 20.0f) / 20.0f;
+                }
             }
             return null;
         }

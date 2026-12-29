@@ -100,11 +100,7 @@ final class DetailScreen {
                 Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
         final Button favorite =
                 glassNavButton(
-                        a,
-                        initialFav ? "已收藏" : "加入收藏",
-                        "detail-favorite",
-                        initialFav,
-                        () -> {});
+                        a, initialFav ? "已收藏" : "加入收藏", "detail-favorite", initialFav, () -> {});
         TvUiIcon.attach(
                 a,
                 favorite,
@@ -1016,11 +1012,7 @@ final class DetailScreen {
                             renderEpisodes(a, site, video, safeLineIdx, 0, panel, "episodes-order");
                         });
         TvUiIcon.attach(
-                a,
-                order,
-                descending ? TvUiIcon.Kind.SORT_DESC : TvUiIcon.Kind.SORT_ASC,
-                12,
-                5);
+                a, order, descending ? TvUiIcon.Kind.SORT_DESC : TvUiIcon.Kind.SORT_ASC, 12, 5);
         order.setContentDescription("选集排序：" + (descending ? "倒序，点击改为正序" : "正序，点击改为倒序"));
         orderRow.addView(order);
         panel.addView(orderRow, new LinearLayout.LayoutParams(-1, -2));
@@ -1038,7 +1030,7 @@ final class DetailScreen {
             pages.setGravity(Gravity.CENTER_VERTICAL);
             pages.setClipChildren(false);
             pages.setClipToPadding(false);
-            pages.setPadding(0, a.dp(2), 0, a.dp(12));
+            pages.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(12));
 
             int pageCount = (totalEpisodes + 49) / 50;
             for (int p = 0; p < pageCount; p++) {
@@ -1218,7 +1210,7 @@ final class DetailScreen {
         float summaryPx =
                 TypedValue.applyDimension(
                         TypedValue.COMPLEX_UNIT_SP, TvEpisodeFocusCard.SUMMARY_SP, metrics);
-        return computeColumnsPerRow(innerWidthPx, metrics.density, summaryPx);
+        return computeHorizontalCardColumnsPerRow(innerWidthPx, metrics.density, summaryPx);
     }
 
     /** Preserve space for roughly 12 full-width CJK glyphs on each line at the viewer's font size. */
@@ -1231,6 +1223,22 @@ final class DetailScreen {
         int gap = 2 * Math.round(5 * density);
         return Math.max(
                 1, Math.min(5, (Math.max(0, innerWidthPx) + gap) / Math.max(1, minCard + gap)));
+    }
+
+    /**
+     * Dual-column horizontal {@link TvEpisodeFocusCard} layout: reserves 172dp 16:9 still
+     * thumbnail + 40dp horizontal padding/margins + comfortable right-column width for episode
+     * title, 4K/HDR/DV spec badges, and file size so right-side metadata is never crushed to 0px.
+     */
+    static int computeHorizontalCardColumnsPerRow(
+            int innerWidthPx, float density, float summaryPx) {
+        int minCard =
+                Math.max(
+                        Math.round(360 * density),
+                        Math.round(212 * density) + (int) Math.ceil(11 * summaryPx));
+        int gap = 2 * Math.round(5 * density);
+        return Math.max(
+                1, Math.min(3, (Math.max(0, innerWidthPx) + gap) / Math.max(1, minCard + gap)));
     }
 
     static View episodeCard(

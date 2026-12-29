@@ -340,6 +340,22 @@ final class TvV17DetailScreen {
         return safeMin + clampedExtra;
     }
 
+    static int computeWorkbenchTopMarginPx(
+            boolean artworkEnabled,
+            int scrollViewportH,
+            int heroBottomPx,
+            int artworkMinGapPx,
+            int artworkMaxExtraGapPx,
+            int noArtworkGapPx) {
+        if (!artworkEnabled) return Math.max(0, noArtworkGapPx);
+        return computeWorkbenchFoldGapPx(
+                scrollViewportH, heroBottomPx, artworkMinGapPx, artworkMaxExtraGapPx);
+    }
+
+    static boolean shouldShowScrollCue(boolean artworkEnabled) {
+        return artworkEnabled;
+    }
+
     static float computeScrollCueAlpha(int scrollY, int fadeRangePx) {
         if (scrollY <= 0) return 1f;
         int range = Math.max(1, fadeRangePx);
@@ -523,10 +539,14 @@ final class TvV17DetailScreen {
         boolean showArtwork =
                 TvHardwareCapability.isEffectiveEnabled(a, a.prefs, Prefs.TV_DETAIL_ARTWORK, true);
         this.artworkEnabled = showArtwork;
+        final boolean wallpaperOnDetail =
+                HomeAmbient.shouldUseWallpaperOnDetail(
+                        HomeAmbient.isTvWallpaperActive(a), showArtwork);
         int initialAmbient = MobileDetailScreen.defaultAmbientForTitle(video.title);
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
-        view.setBackgroundColor(initialAmbient);
+        view.setBackgroundColor(
+                wallpaperOnDetail ? android.graphics.Color.TRANSPARENT : initialAmbient);
 
         // Full-bleed cinema backdrop with Apple TV+ left-aligned directional vignette
         cover = new ImmersivePoster(a, "detail-cover");
@@ -540,7 +560,10 @@ final class TvV17DetailScreen {
         cover.backdrop.setTag("detail-backdrop");
         cover.backdrop.leftAlignedHero = true;
         cover.backdrop.ambientColor = initialAmbient;
-        cover.onAmbientChanged = color -> view.setBackgroundColor(color);
+        cover.onAmbientChanged =
+                color -> {
+                    if (!wallpaperOnDetail) view.setBackgroundColor(color);
+                };
         view.addView(cover.backdrop, new FrameLayout.LayoutParams(-1, -1));
         view.addView(
                 cover,
@@ -1027,7 +1050,7 @@ final class TvV17DetailScreen {
         workbenchHost.setClipChildren(false);
         workbenchHost.setClipToPadding(false);
         final LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(-1, -2);
-        wbLp.topMargin = a.dp(28);
+        wbLp.topMargin = showArtwork ? a.dp(28) : a.dp(14);
         content.addView(workbenchHost, wbLp);
 
         final Runnable syncWorkbenchFoldGap =
@@ -1051,8 +1074,13 @@ final class TvV17DetailScreen {
                         }
                     }
                     int desiredTop =
-                            computeWorkbenchFoldGapPx(
-                                    foldH, effectiveHeroBottom, a.dp(24), a.dp(120));
+                            computeWorkbenchTopMarginPx(
+                                    artworkEnabled,
+                                    foldH,
+                                    effectiveHeroBottom,
+                                    a.dp(24),
+                                    a.dp(120),
+                                    a.dp(14));
                     LinearLayout.LayoutParams cur =
                             (LinearLayout.LayoutParams) workbenchHost.getLayoutParams();
                     if (cur != null && Math.abs(cur.topMargin - desiredTop) >= a.dp(3)) {
@@ -1154,7 +1182,7 @@ final class TvV17DetailScreen {
         tier1Row.setGravity(Gravity.CENTER_VERTICAL);
         tier1Row.setClipChildren(false);
         tier1Row.setClipToPadding(false);
-        tier1Row.setPadding(0, a.dp(2), a.dp(24), a.dp(2));
+        tier1Row.setPadding(a.dp(6), a.dp(2), a.dp(24), a.dp(2));
         tier1Scroll.addView(tier1Row, new FrameLayout.LayoutParams(-2, -2));
         tier1Section.addView(tier1Scroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1240,7 +1268,7 @@ final class TvV17DetailScreen {
         tier2Row.setGravity(Gravity.CENTER_VERTICAL);
         tier2Row.setClipChildren(false);
         tier2Row.setClipToPadding(false);
-        tier2Row.setPadding(0, a.dp(2), a.dp(24), a.dp(2));
+        tier2Row.setPadding(a.dp(6), a.dp(2), a.dp(24), a.dp(2));
         tier2Scroll.addView(tier2Row, new FrameLayout.LayoutParams(-2, -2));
         tier2Section.addView(tier2Scroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1276,7 +1304,7 @@ final class TvV17DetailScreen {
         tier3ControlStrip.setGravity(Gravity.CENTER_VERTICAL);
         tier3ControlStrip.setClipChildren(false);
         tier3ControlStrip.setClipToPadding(false);
-        tier3ControlStrip.setPadding(0, a.dp(2), a.dp(24), a.dp(2));
+        tier3ControlStrip.setPadding(a.dp(6), a.dp(2), a.dp(24), a.dp(2));
         tier3ControlScroll.addView(tier3ControlStrip, new FrameLayout.LayoutParams(-2, -2));
         tier3Section.addView(tier3ControlScroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1374,14 +1402,34 @@ final class TvV17DetailScreen {
         cover.setArtworkAltTitles(ImmersivePoster.collectArtworkAltTitles(video, officialDetails));
         cover.onLogoResolved =
                 logoUrl -> {
-                    if (logoUrl != null && !logoUrl.trim().isEmpty() && headerLogoUrl.isEmpty()) {
+                    if (logoUrl == null || logoUrl.trim().isEmpty()) return;
+                    SeriesScrapeStore.OverrideRecord curOv =
+                            SeriesScrapeStore.load(
+                                    host,
+                                    site != null ? site.key : "",
+                                    this.video != null ? this.video.id : "",
+                                    this.video != null ? this.video.title : "",
+                                    this.video != null ? this.video.year : "");
+                    if (curOv != null && (curOv.scrapeDisabled || curOv.logoDisabled)) return;
+                    if (headerLogoUrl.isEmpty()
+                            || (curOv != null
+                                    && curOv.manualLogoSelected
+                                    && logoUrl.trim().equals(curOv.logoUrl))) {
                         setTitleLogoUrl(logoUrl);
                     }
                 };
+        SeriesScrapeStore.OverrideRecord initOv =
+                SeriesScrapeStore.load(
+                        a, site != null ? site.key : "", video.id, video.title, video.year);
+        boolean autoLogoDisabled = initOv != null && (initOv.scrapeDisabled || initOv.logoDisabled);
+        if (autoLogoDisabled && !headerLogoUrl.isEmpty()) {
+            setTitleLogoUrl("");
+        }
         if (showArtwork) {
             cover.load(
                     artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
-        } else if (headerLogoUrl.isEmpty()
+        } else if (!autoLogoDisabled
+                && headerLogoUrl.isEmpty()
                 && video.title != null
                 && !video.title.trim().isEmpty()) {
             final int logoTicket = a.generation;
@@ -1390,6 +1438,8 @@ final class TvV17DetailScreen {
                     ImmersivePoster.extractYearFallback(video.year, video.title);
             final boolean isSeries = likelyTv;
             final String resolveSiteKey = site != null && site.key != null ? site.key : "";
+            final List<String> detailLogoAlts =
+                    ImmersivePoster.collectArtworkAltTitles(video, officialDetails);
             TvClearLogoResolver.LOGO_POOL.execute(
                     () -> {
                         String resolved = "";
@@ -1401,7 +1451,8 @@ final class TvV17DetailScreen {
                                             video,
                                             cleanLogoTitle,
                                             cleanLogoYear,
-                                            isSeries);
+                                            isSeries,
+                                            detailLogoAlts);
                         } catch (Throwable ignored) {
                         }
                         if (resolved == null || resolved.isEmpty()) return;
@@ -1518,6 +1569,9 @@ final class TvV17DetailScreen {
     void setTitleLogoUrl(String logoUrl) {
         String clean = logoUrl == null ? "" : logoUrl.trim();
         this.headerLogoUrl = clean;
+        if (!clean.isEmpty() && this.video != null) {
+            syncResolvedLogoCacheForCurrentVideo(this.video.year, clean);
+        }
         if (artisticTitleView instanceof TvArtisticTitleView) {
             ((TvArtisticTitleView) artisticTitleView).updateLogoUrl(clean);
         } else {
@@ -1525,26 +1579,69 @@ final class TvV17DetailScreen {
         }
     }
 
+    static boolean shouldBridgeResolvedLogoYear(String prevYear, String nextYear) {
+        if (nextYear == null || nextYear.trim().isEmpty()) return false;
+        String cleanPrev = prevYear == null ? "" : prevYear.trim();
+        String cleanNext = nextYear.trim();
+        return cleanPrev.isEmpty() || cleanPrev.equals(cleanNext);
+    }
+
+    private void syncResolvedLogoCacheForCurrentVideo(String prevYear, String logoUrl) {
+        if (video == null || logoUrl == null || logoUrl.trim().isEmpty()) return;
+        String cleanTitle = ImmersivePoster.normalizeTitleForBackdrop(video.title);
+        if (cleanTitle.isEmpty()) return;
+        String nextYear = ImmersivePoster.extractYearFallback(video.year, video.title);
+        if (nextYear.isEmpty()) return;
+        String cleanPrevYear =
+                prevYear == null ? "" : ImmersivePoster.extractYearFallback(prevYear, video.title);
+        if (!shouldBridgeResolvedLogoYear(cleanPrevYear, nextYear)) return;
+        String siteK = site != null && site.key != null ? site.key : "";
+        SeriesScrapeStore.OverrideRecord ov =
+                SeriesScrapeStore.load(host, siteK, video.id, video.title, video.year);
+        if (ov != null && (ov.scrapeDisabled || ov.logoDisabled)) return;
+        String trimmedLogo = logoUrl.trim();
+        TvClearLogoResolver.rememberExternalLogoUrl(cleanTitle, nextYear, trimmedLogo);
+        ImmersivePoster.mergeResolvedLogoIntoBundle(cleanTitle, nextYear, trimmedLogo);
+    }
+
     void refreshArtworkAfterScrapeUpdate(SeriesScrapeStore.OverrideRecord ov) {
         if (video == null) return;
         String siteK = site != null ? site.key : "";
-        String nextLogo = ov != null && ov.logoUrl != null ? ov.logoUrl.trim() : "";
-        String nextBackdrop = ov != null && ov.backdropUrl != null ? ov.backdropUrl.trim() : "";
-        ImmersivePoster.ArtworkBundle refreshed =
-                ImmersivePoster.peekResolvedArtwork(host, siteK, video);
-        if (nextLogo.isEmpty() && refreshed != null && !refreshed.logoUrl.isEmpty()) {
-            nextLogo = refreshed.logoUrl.trim();
+        boolean disableLogo = ov != null && (ov.scrapeDisabled || ov.logoDisabled);
+        boolean disableScrape = ov != null && ov.scrapeDisabled;
+        String nextLogo =
+                disableLogo ? "" : (ov != null && ov.logoUrl != null ? ov.logoUrl.trim() : "");
+        String nextBackdrop =
+                disableScrape
+                        ? ""
+                        : (ov != null && ov.backdropUrl != null ? ov.backdropUrl.trim() : "");
+        if (!disableScrape) {
+            ImmersivePoster.ArtworkBundle refreshed =
+                    ImmersivePoster.peekResolvedArtwork(host, siteK, video);
+            if (!disableLogo
+                    && nextLogo.isEmpty()
+                    && refreshed != null
+                    && !refreshed.logoUrl.isEmpty()) {
+                nextLogo = refreshed.logoUrl.trim();
+            }
+            if (nextBackdrop.isEmpty() && refreshed != null && !refreshed.backdropUrl.isEmpty()) {
+                nextBackdrop = refreshed.backdropUrl.trim();
+            }
         }
-        if (nextBackdrop.isEmpty() && refreshed != null && !refreshed.backdropUrl.isEmpty()) {
-            nextBackdrop = refreshed.backdropUrl.trim();
+        if (ov != null && !ov.scrapeDisabled && !ov.matchedTitle.isEmpty()) {
+            this.headerTitleText = ov.matchedTitle.trim();
+            if (!ov.year.isEmpty()) this.headerYearText = ov.year.trim();
+            fallbackTitleView.setText(this.headerTitleText);
+            applyHeaderTitleToCustomView();
         }
         boolean logoChanged = !Objects.equals(nextLogo, headerLogoUrl);
         if (logoChanged) {
             setTitleLogoUrl(nextLogo);
         }
         boolean backdropChanged = !Objects.equals(nextBackdrop, lastOverrideBackdrop);
-        boolean clearedOverride = ov == null && (!lastOverrideBackdrop.isEmpty() || logoChanged);
-        if (backdropChanged || clearedOverride) {
+        boolean clearedOverride =
+                (ov == null && (!lastOverrideBackdrop.isEmpty() || logoChanged)) || disableScrape;
+        if (artworkEnabled && (backdropChanged || clearedOverride)) {
             lastOverrideBackdrop = nextBackdrop;
             String targetArtwork =
                     !nextBackdrop.isEmpty()
@@ -1594,12 +1691,16 @@ final class TvV17DetailScreen {
     }
 
     void setWarehouseControl(String warehouseLabel, Runnable onWarehouseSwitch) {
+        this.warehouseSwitchAction = onWarehouseSwitch;
+        setWarehouseLabel(warehouseLabel);
+    }
+
+    void setWarehouseLabel(String warehouseLabel) {
         String clean =
                 warehouseLabel == null || warehouseLabel.trim().isEmpty()
                         ? "默认片库"
                         : warehouseLabel.trim();
         workbenchState.warehouseLabel = clean;
-        this.warehouseSwitchAction = onWarehouseSwitch;
         warehousePill.setText("换仓 · " + clean);
     }
 
@@ -1932,6 +2033,9 @@ final class TvV17DetailScreen {
         int requestedDrawerLineIdx = pendingDrawerLineIdx;
         pendingDrawerLineIdx = -1;
         boolean playable = video != null && video.lines != null && !video.lines.isEmpty();
+        if (playable) {
+            TvNetdiskOrderStore.sortVideoLinesByDrivePriority(host, video.lines);
+        }
         if (!playable) {
             lastFocusedEpisodeCard = null;
             activeTier3CompactGrid = false;
@@ -2958,11 +3062,7 @@ final class TvV17DetailScreen {
         play.setEnabled(heroRetriesSource || heroLoadingSource);
         play.setText(TvUiIcon.stripSymbolGlyphs(action.label));
         TvUiIcon.attach(
-                host,
-                play,
-                heroRetriesSource ? TvUiIcon.Kind.REFRESH : TvUiIcon.Kind.PLAY,
-                14,
-                7);
+                host, play, heroRetriesSource ? TvUiIcon.Kind.REFRESH : TvUiIcon.Kind.PLAY, 14, 7);
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         wireWorkbenchFocusLinks();
     }
@@ -3045,12 +3145,16 @@ final class TvV17DetailScreen {
                 focusTagAfterRefresh(
                         resolvedSite == null ? site : resolvedSite,
                         resolvedVideo == null ? video : resolvedVideo);
+        String prevVideoYear = this.video != null ? this.video.year : "";
         if (resolvedSite != null) this.site = resolvedSite;
         if (resolvedVideo != null) this.video = resolvedVideo;
         if (this.video != null) {
             cover.setVideoIdentity(this.site != null ? this.site.key : "", this.video);
             if (this.video.backdrop != null && !this.video.backdrop.trim().isEmpty()) {
                 cover.setKnownBackdropUrl(this.video.backdrop);
+            }
+            if (!headerLogoUrl.isEmpty()) {
+                syncResolvedLogoCacheForCurrentVideo(prevVideoYear, headerLogoUrl);
             }
         }
         this.currentBookmark = bookmark;
@@ -3521,6 +3625,15 @@ final class TvV17DetailScreen {
 
     private void updateScrollCueForScrollY(int scrollY) {
         if (scrollCueView == null) return;
+        if (!shouldShowScrollCue(artworkEnabled)) {
+            if (scrollCueView.getVisibility() != View.GONE) {
+                scrollCueView.setVisibility(View.GONE);
+            }
+            scrollCueView.setAlpha(0f);
+            scrollCueHintPlayed = false;
+            stopScrollCueBob();
+            return;
+        }
         float alpha = computeScrollCueAlpha(scrollY, host.dp(52));
         if (alpha <= 0.02f) {
             if (scrollCueView.getVisibility() != View.INVISIBLE) {

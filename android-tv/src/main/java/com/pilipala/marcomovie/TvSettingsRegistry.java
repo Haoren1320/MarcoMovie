@@ -176,6 +176,7 @@ final class TvSettingsRegistry {
                 new String[] {
                     "settings-import",
                     "settings-source-manager",
+                    "settings-search-groups",
                     "settings-qr-remote-console",
                     "settings-source-check",
                     "settings-library-view",
@@ -212,6 +213,7 @@ final class TvSettingsRegistry {
                     "setting-tv-borderline-playback",
                     "setting-" + Prefs.PLAY_SPEED,
                     "setting-" + Prefs.AUTO_NEXT,
+                    "setting-" + Prefs.TV_SEAMLESS_EPISODE_SWITCH,
                     "setting-" + Prefs.TV_PAUSE_SCREENSAVER,
                     "setting-" + Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED,
                     "setting-" + Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION,
@@ -245,6 +247,7 @@ final class TvSettingsRegistry {
                 new String[] {
                     "setting-" + Prefs.DANMAKU_DEFAULT,
                     "setting-danmu-panel",
+                    "setting-online-subtitle-api",
                     "setting-" + Prefs.SUBTITLE_SIZE,
                     "setting-" + Prefs.SUBTITLE_STYLE,
                     "setting-" + Prefs.AUDIO_TRACK_PREFERENCE,

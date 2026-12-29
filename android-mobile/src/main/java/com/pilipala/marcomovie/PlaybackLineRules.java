@@ -2,14 +2,12 @@ package com.pilipala.marcomovie;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -271,6 +269,8 @@ final class PlaybackLineRules {
             }
 
             Cms.Line copy = new Cms.Line();
+            // Push-expanded file IDs belong to the resolver, even after a rename or sort.
+            copy.playbackSite = orig.playbackSite;
             copy.rawName = raw;
             copy.lineId = id;
             String alias = "";

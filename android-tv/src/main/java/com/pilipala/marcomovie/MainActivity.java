@@ -337,6 +337,15 @@ public final class MainActivity extends Activity {
     PlaybackLoading playbackLoading;
     View playbackLoadingFocus;
     int playbackResolveSerial;
+    final TvPlayRequestSequencer playRequestSequencer = new TvPlayRequestSequencer();
+    TvNextEpisodePreloader nextEpisodePreloader;
+    MoviePlayer reusableKernelPlayer;
+    TvKernelReusePolicy.SessionSpec reusableKernelSpec;
+    PlaybackController.ArmedSeamlessNext armedSeamlessNext;
+    boolean preservePlayerSurfaceOnSwitch;
+    View.OnLayoutChangeListener playerRootLayoutListener;
+    java.util.concurrent.Future<?> playbackResolveFuture;
+    Runnable playbackResolveWatchdog;
     DanmuOwnership.RequestContext activeDanmuContext;
     final TvSourceCheck tvSourceCheck = new TvSourceCheck();
     GlobalSearchScreen searchScreen;
@@ -351,6 +360,7 @@ public final class MainActivity extends Activity {
     interface VoiceSearchCallback {
         void onVoiceKeyword(String keyword);
     }
+
     Dialog sourceDialog, accountDialog;
     SourcePicker.Origin activePickerOrigin;
     final HomeSourceSwitchAnchor.LoadingGuardTracker loadingGuard =
@@ -850,6 +860,20 @@ public final class MainActivity extends Activity {
         startExternalActivitySafely(intent, options);
     }
 
+    void startActivityDirect(Intent intent) {
+        super.startActivity(intent, null);
+    }
+
+    static boolean isPackageInstallIntent(Intent intent) {
+        return intent != null && isPackageInstallIntent(intent.getAction(), intent.getType());
+    }
+
+    static boolean isPackageInstallIntent(String action, String mimeType) {
+        if (Intent.ACTION_INSTALL_PACKAGE.equals(action)) return true;
+        return mimeType != null
+                && "application/vnd.android.package-archive".equalsIgnoreCase(mimeType.trim());
+    }
+
     private void startExternalActivitySafely(Intent intent, android.os.Bundle options) {
         try {
             super.startActivity(intent, options);
@@ -882,10 +906,14 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
+            final boolean isApkInstall = isPackageInstallIntent(intent);
             ui.post(
                     () -> {
                         if (!isFinishing()) {
-                            toast("设备未安装插件请求的外部应用，请在配置中心扫码或手动配置");
+                            toast(
+                                    isApkInstall
+                                            ? "当前电视系统未提供应用安装程序，可保存安装包后在文件管理或媒体中心安装"
+                                            : "设备未安装插件请求的外部应用，请在配置中心扫码或手动配置");
                         }
                     });
         }
@@ -1003,6 +1031,8 @@ public final class MainActivity extends Activity {
     PlayerChrome playerChrome;
     MoviePlayer player;
     com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
+    FnosEngine.Reporter fnosReporter;
+    Runnable pendingHomeMenuAction;
     String configOrigin = "";
     TextView playStatus, playClock;
     final SeekGesture seekGesture = new SeekGesture();
@@ -1292,7 +1322,13 @@ public final class MainActivity extends Activity {
 
     private void routeListing(Cms.Site s, Cms.Video v) {
         if ("folder".equalsIgnoreCase(v.tag)) {
-            open(new Screen(() -> videos(s, v.id, v.title, 1, null)), true);
+            final String originQuery = v.searchQuery == null ? "" : v.searchQuery.trim();
+            open(
+                    new Screen(
+                            () ->
+                                    CatalogScreen.videos(
+                                            this, s, v.id, v.title, 1, null, 0, originQuery)),
+                    true);
             return;
         }
         if (shouldOpenAsTvCuratedDetail(isTvDevice(), s, v)) {
@@ -1573,6 +1609,7 @@ public final class MainActivity extends Activity {
         privateMode = PrivacySpace.active;
         if (privateMode) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         activeActivity = this;
+        TvWebViewCompat.noteActiveActivity(this);
         installPluginCrashGuard();
         setRequestedOrientation(
                 isTvDevice()
@@ -2213,6 +2250,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        TvIosFrostedGlassDrawable.invalidateSnapshot();
         if (!layoutReady || root == null) return;
         if (!isTvDevice() && usableWidth > 0 && usableHeight > 0 && newConfig != null) {
             boolean configPortrait =
@@ -2280,6 +2318,10 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent == null) return;
+        if (UpdateScreen.isPackageInstallCallbackIntent(intent)) {
+            UpdateScreen.onPackageInstallerCallback(this, intent);
+            return;
+        }
         setIntent(intent);
         String kw = extractExternalSearchKeyword(intent);
         if (!kw.isEmpty()) {
@@ -2381,8 +2423,8 @@ public final class MainActivity extends Activity {
             return false;
         }
         lastExternalSearchAcceptedMs = now;
-        if (config == null) {
-            toast("请先导入片源配置后再发起搜索");
+        if (config == null && (privateMode || PanSearchHub.totalConfiguredCount(this) == 0)) {
+            toast("请先导入片源配置或添加盘搜地址后再发起搜索");
             return false;
         }
         clearPlaybackLoading();
@@ -2817,6 +2859,44 @@ public final class MainActivity extends Activity {
     }
 
     /**
+     * Ensures TV pages (Home, Detail, Search, History, Favorites, Categories, Settings, NAS) share
+     * the custom {@link ImageLoader.Atmosphere} wallpaper layer whenever {@link
+     * Prefs#BG_MODE_WALLPAPER} is active, and cleanly removes stale wallpaper layers otherwise.
+     */
+    void ensureTvWallpaperBackdrop(FrameLayout targetRoot) {
+        if (targetRoot == null || !isTvDevice()) return;
+        if (targetRoot == playbackLayer
+                || "player-surface".equals(targetRoot.getTag())
+                || (current != null && current.player)) {
+            return;
+        }
+        boolean wantWallpaper = HomeAmbient.effectiveBgMode(this) == Prefs.BG_MODE_WALLPAPER;
+        ImageLoader.Atmosphere primary = null;
+        for (int i = targetRoot.getChildCount() - 1; i >= 0; i--) {
+            View child = targetRoot.getChildAt(i);
+            if (child instanceof ImageLoader.Atmosphere) {
+                if (!wantWallpaper) {
+                    targetRoot.removeViewAt(i);
+                } else if (primary == null) {
+                    primary = (ImageLoader.Atmosphere) child;
+                } else {
+                    targetRoot.removeViewAt(i);
+                }
+            }
+        }
+        if (wantWallpaper) {
+            if (primary == null) {
+                targetRoot.addView(
+                        ImageLoader.createAtmosphere(this),
+                        0,
+                        new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                primary.ensureWallpaperLoaded();
+            }
+        }
+    }
+
+    /**
      * Presents {@code nextRoot} inside a persistent TV stage container so navigating from Home to
      * secondary pages (History / Settings / Search / Detail) keeps {@code HomeScreen.retainedRoot}
      * (and any {@code GlobalSearchScreen.retainedRoot} under Detail) attached underneath (INVISIBLE
@@ -2831,6 +2911,7 @@ public final class MainActivity extends Activity {
             setContentView(nextRoot);
             return;
         }
+        ensureTvWallpaperBackdrop(nextRoot);
         if (tvStage == null) {
             tvStage = new TvStageLayout(this);
             tvStage.setBackgroundColor(TvV17Theme.BACKGROUND);
@@ -3917,6 +3998,9 @@ public final class MainActivity extends Activity {
                 MobileShell.show(this);
                 return;
             }
+            if (handlePrivacyBackToMainSpace()) {
+                return;
+            }
             if (isTvDevice()) {
                 confirmExitApp();
                 return;
@@ -3930,12 +4014,24 @@ public final class MainActivity extends Activity {
             current = back.pop();
             renderReturn(current);
             restore(current);
+        } else if (handlePrivacyBackToMainSpace()) {
+            return;
         } else if (isTvDevice()) {
             confirmExitApp();
         } else {
             releasePlayer();
             exitApp();
         }
+    }
+
+    boolean handlePrivacyBackToMainSpace() {
+        if (!privateMode) return false;
+        quickBackCount = 0;
+        ui.removeCallbacks(pendingExitConfirmation);
+        if (switchingPrivacy) return true;
+        toast("已退出隐私空间，返回主空间");
+        PrivacySpace.switchSpace(this, false);
+        return true;
     }
 
     private long firstBackUp, lastBackUp = -1;
@@ -3965,6 +4061,7 @@ public final class MainActivity extends Activity {
         if (++quickBackCount < 3) return false;
         quickBackCount = 0;
         ui.removeCallbacks(pendingExitConfirmation);
+        if (handlePrivacyBackToMainSpace()) return true;
         if (player != null) savePlaybackHistory(true);
         releasePlayer();
         exitApp();
@@ -4112,9 +4209,15 @@ public final class MainActivity extends Activity {
         tip.setMaxLines(3);
         tip.setLineSpacing(dp(2.5f), 1f);
         tip.setPadding(dp(24), dp(12), dp(24), dp(12));
-        GradientDrawable pillBg = bg(0xeb141922, 999);
-        pillBg.setStroke(Math.max(1, dp(1)), 0x3bffffff);
-        tip.setBackground(pillBg);
+        if (isTvDevice()) {
+            tip.setBackground(
+                    TvGlassTier.createLiquidCapsule(
+                            this, dp(999), TvGlassTier.currentTier(this), true));
+        } else {
+            GradientDrawable pillBg = bg(0xeb141922, 999);
+            pillBg.setStroke(Math.max(1, dp(1)), 0x3bffffff);
+            tip.setBackground(pillBg);
+        }
         UiCompat.setElevation(tip, dp(20));
         tip.setTag("app-toast");
         FrameLayout.LayoutParams size =
@@ -4166,6 +4269,13 @@ public final class MainActivity extends Activity {
         tip.setMaxWidth(layout[2]);
         parent.addView(tip, size);
         ui.postDelayed(() -> parent.removeView(tip), 2600);
+    }
+
+    void cancelDetailPrefetch() {
+        Future<?> prefetch = detailPrefetch;
+        if (prefetch != null && !prefetch.isDone()) {
+            prefetch.cancel(true);
+        }
     }
 
     void cancelPageRequests() {
@@ -4244,8 +4354,12 @@ public final class MainActivity extends Activity {
                                                 getAssets().open("search/pinyin-phrases.dict.yaml"),
                                                 getAssets().open("search/title-phrases.txt"));
                             dictionary = sharedPhoneticDictionary;
+                            PhoneticSearchIndex.setActiveShared(dictionary);
                         }
                         final PhoneticSearchIndex index = dictionary.newSession(publicSpace);
+                        if (publicSpace) {
+                            PhoneticSearchIndex.setActiveShared(index);
+                        }
                         // Old cache/history stay byte-for-byte intact. They have no learning
                         // provenance,
                         // so rebuild suggestions from newly observed public titles instead of
@@ -4300,6 +4414,10 @@ public final class MainActivity extends Activity {
             return;
         }
         PlaybackControls.resetTvSessionSpeed();
+        if (!privateMode && TvNasWorkspace.isNasMode(this)) {
+            new TvNasHomeScreen(this).show();
+            return;
+        }
         Cms.Site selected = null;
         String selectedKey = prefs.getString(Prefs.SELECTED_SITE, "");
         if (config != null)
@@ -4343,6 +4461,12 @@ public final class MainActivity extends Activity {
     }
 
     boolean isSiteEnabledInMultiSource(String siteKey) {
+        if (PanSearchHub.isManagedSiteKey(siteKey)) {
+            return !privateMode && PanSearchHub.isManagedSiteKeyEnabled(this, siteKey);
+        }
+        if (siteKey != null && (siteKey.startsWith("fnos_") || siteKey.startsWith("emby_"))) {
+            return true;
+        }
         if (multiSourceStore == null || privateMode) return true;
         return multiSourceStore.isSiteCurrentlyEnabled(siteKey);
     }
@@ -4367,6 +4491,12 @@ public final class MainActivity extends Activity {
         closeEngines();
         SourcePicker.clearCachedShell(this);
         GlobalSearchScreen.invalidateContext(this);
+        for (Screen s : back) {
+            if (s != null) {
+                s.retainedHome = null;
+                s.retainedSearch = null;
+            }
+        }
         config = built.config;
         configOrigin = built.effectiveOrigin;
         if (config != null) {
@@ -4388,6 +4518,7 @@ public final class MainActivity extends Activity {
         }
         if (current != null && current.home) {
             if (built.enabledSubscriptionCount == 0 || nextSiteKey.isEmpty()) {
+                current.retainedHome = null;
                 open(new Screen(this::home), false);
                 return;
             }
@@ -4400,14 +4531,14 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
-            if (nextSite != null
-                    && keepCatalogAnchor
-                    && current.retainedHome != null
-                    && !nextSiteKey.equals(prevSelected)) {
+            if (nextSite != null && keepCatalogAnchor && current.retainedHome != null) {
                 current.retainedHome.switchSiteInPlace(nextSite, anchorRelTopPx, fallbackScrollY);
-            } else if (nextSite != null && current.retainedHome == null) {
+            } else if (nextSite != null) {
+                current.retainedHome = null;
                 open(new Screen(this::home), false);
             }
+        } else if (current != null && !current.player) {
+            refresh();
         }
     }
 
@@ -4449,8 +4580,7 @@ public final class MainActivity extends Activity {
                 android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
-        intent.putExtra(
-                android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出想看的片名或演员");
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出想看的片名或演员");
         intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         try {
             android.content.pm.PackageManager pm = getPackageManager();
@@ -4476,8 +4606,7 @@ public final class MainActivity extends Activity {
             pendingVoiceCallback = null;
             if (result == RESULT_OK && data != null) {
                 ArrayList<String> matches =
-                        data.getStringArrayListExtra(
-                                android.speech.RecognizerIntent.EXTRA_RESULTS);
+                        data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
                 String kw = TvExternalSearch.pickVoiceResult(matches);
                 if (!kw.isEmpty()) {
                     if (cb != null) {
@@ -4874,16 +5003,56 @@ public final class MainActivity extends Activity {
     void openSearch(String initial) {
         markUserInteraction();
         ensurePhoneticInitialized();
+        if (!isTvDevice()) {
+            MobileShell.openSearchTab(this, initial);
+            return;
+        }
+        if (config == null && privateMode) {
+            importDialog();
+            return;
+        }
+        PlaybackControls.resetTvSessionSpeed();
+        GlobalSearchScreen screen = new GlobalSearchScreen(this, initial);
+        Screen s =
+                new Screen(
+                        () -> {
+                            screen.resumeOrShow();
+                            searchScreen = screen;
+                        });
+        s.retainedSearch = screen;
+        open(s, true);
+    }
+
+    void openSiteSearch(Cms.Site targetSite, String initial) {
+        if (targetSite == null) {
+            openSearch(initial);
+            return;
+        }
+        markUserInteraction();
+        ensurePhoneticInitialized();
         if (config == null) {
             importDialog();
             return;
         }
         if (!isTvDevice()) {
-            MobileShell.openSearchTab(this, initial);
+            open(
+                    new Screen(
+                            () ->
+                                    CatalogScreen.videos(
+                                            this,
+                                            targetSite,
+                                            "",
+                                            targetSite.name
+                                                    + (initial != null && !initial.trim().isEmpty()
+                                                            ? " · " + initial.trim()
+                                                            : " · 站内搜索"),
+                                            1,
+                                            initial == null ? "" : initial.trim())),
+                    true);
             return;
         }
         PlaybackControls.resetTvSessionSpeed();
-        GlobalSearchScreen screen = new GlobalSearchScreen(this, initial);
+        GlobalSearchScreen screen = new GlobalSearchScreen(this, initial, targetSite);
         Screen s =
                 new Screen(
                         () -> {
@@ -5438,7 +5607,10 @@ public final class MainActivity extends Activity {
         // Before quick-exit handling or focus dispatch: the matched UP must still belong to
         // the first welcome after the guide gains focus, even for OK or Back.
         if (activeOnboarding != null && activeOnboarding.interceptTvWelcomeKey(event)) return true;
-        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && playbackControls != null)
+        if (event != null
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && playbackControls != null
+                && !isCommittedSeekContinuationKey(event))
             playbackControls.cancelCommittedSeekPreview();
         if (handleQuickExit(event)) return true;
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -5465,6 +5637,10 @@ public final class MainActivity extends Activity {
 
         if (shortcutScreen != current) {
             homeKeys.reset();
+            if (pendingHomeMenuAction != null) {
+                ui.removeCallbacks(pendingHomeMenuAction);
+                pendingHomeMenuAction = null;
+            }
             shortcutScreen = current;
         }
         if (searchScreen != null
@@ -5506,9 +5682,42 @@ public final class MainActivity extends Activity {
         if (current != null && current.home) {
             int key = event.getKeyCode();
             if (key == KeyEvent.KEYCODE_MENU) {
-                homeKeys.reset();
+                homeKeys.taps = 0;
+                homeKeys.first = 0;
                 if (isMenuShortPress(event.getAction(), event.isCanceled(), event.getFlags())) {
-                    if (isTvDevice() && homeDock != null && homeDock.topMode) {
+                    if (isTvDevice()
+                            && !privateMode
+                            && homeKeys.menuTap(event.getEventTime(), event.getRepeatCount())) {
+                        if (pendingHomeMenuAction != null) {
+                            ui.removeCallbacks(pendingHomeMenuAction);
+                            pendingHomeMenuAction = null;
+                        }
+                        TvNasWorkspace.showLibraryModeChooser(this);
+                    } else if (isTvDevice() && !privateMode) {
+                        if (pendingHomeMenuAction != null) {
+                            ui.removeCallbacks(pendingHomeMenuAction);
+                        }
+                        final Screen anchorScreen = current;
+                        pendingHomeMenuAction =
+                                () -> {
+                                    pendingHomeMenuAction = null;
+                                    if (isFinishing()
+                                            || current != anchorScreen
+                                            || current == null
+                                            || !current.home
+                                            || isOwnModalDialogShowing()) {
+                                        return;
+                                    }
+                                    if (homeDock != null && homeDock.topMode) {
+                                        homeDock.focusFromMenuKey();
+                                    } else if (TvNasWorkspace.isNasMode(this)) {
+                                        TvNasWorkspace.showLibraryModeChooser(this);
+                                    } else {
+                                        chooseSources();
+                                    }
+                                };
+                        ui.postDelayed(pendingHomeMenuAction, 260L);
+                    } else if (isTvDevice() && homeDock != null && homeDock.topMode) {
                         homeDock.focusFromMenuKey();
                     } else {
                         chooseSources();
@@ -5556,6 +5765,39 @@ public final class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private boolean isCommittedSeekContinuationKey(KeyEvent event) {
+        if (event == null
+                || current == null
+                || !current.player
+                || !prepared
+                || player == null
+                || miniMode
+                || playerLocked
+                || isLive()
+                || markerHost != null
+                || (isTvDevice() && isOwnModalDialogShowing())
+                || (playbackControls != null
+                        && (playbackControls.dialogOpen
+                                || playbackControls.isFirstPlayGuideShowing()))) {
+            return false;
+        }
+        int key = event.getKeyCode();
+        boolean dedicated = PlaybackController.isDedicatedSeekKey(key);
+        boolean horizontal =
+                key == KeyEvent.KEYCODE_DPAD_LEFT
+                        || key == KeyEvent.KEYCODE_DPAD_RIGHT
+                        || dedicated;
+        if (!horizontal) return false;
+        if (event.getRepeatCount() > 0 && !seekGesture.active) return false;
+        View focus = getCurrentFocus();
+        if (playerChrome != null && playerChrome.isErrorCardFocused(focus)) return false;
+        return seekGesture.active
+                || dedicated
+                || !controlsVisible
+                || focus == root
+                || (playbackControls != null && focus == playbackControls.timeline);
+    }
+
     boolean isOwnModalDialogShowing() {
         return (sourceDialog != null && sourceDialog.isShowing())
                 || (appDialog != null && appDialog.isShowing())
@@ -5584,6 +5826,7 @@ public final class MainActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         ImageLoader.trimMemory(this, level);
+        TvIosFrostedGlassDrawable.trimMemory(level);
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             if (retainedHistoryRoot != root) detachRetainedHistoryRoot();
             ImageLoader.clearWallpaperCache();
@@ -5602,13 +5845,28 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(level);
         GlobalSearchScreen.trimMemory(level);
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            PlaybackController.releaseParkedKernelPlayer(this);
+            PlaybackController.clearArmedSeamlessNext(this);
+            if (nextEpisodePreloader != null) {
+                nextEpisodePreloader.cancelAll();
+            }
             TvMediaBadgePacks.clearCache();
+            SourcePicker.clearCachedShellIfHidden(this);
+        }
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_UI_HIDDEN) {
+            HlsStreamProxy.clearPrefetchCache();
         }
     }
 
     @Override
     public void onLowMemory() {
         super.onLowMemory();
+        PlaybackController.releaseParkedKernelPlayer(this);
+        PlaybackController.clearArmedSeamlessNext(this);
+        if (nextEpisodePreloader != null) {
+            nextEpisodePreloader.cancelAll();
+        }
+        HlsStreamProxy.clearPrefetchCache();
         images.evictAll();
         detachRetainedHistoryRoot();
         ImageLoader.clearWallpaperCache();
@@ -5625,7 +5883,9 @@ public final class MainActivity extends Activity {
         }
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
         GlobalSearchScreen.trimMemory(TRIM_MEMORY_COMPLETE);
+        TvIosFrostedGlassDrawable.trimMemory(TRIM_MEMORY_COMPLETE);
         TvMediaBadgePacks.clearCache();
+        SourcePicker.clearCachedShellIfHidden(this);
     }
 
     volatile long lastUserInteractionUptimeMs;
@@ -5673,6 +5933,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         activeActivity = this;
+        TvWebViewCompat.noteActiveActivity(this);
         foreground = true;
         if (playbackOutputState != null) {
             playbackOutputState.onForegroundChanged(true, SystemClock.elapsedRealtime());
@@ -5712,6 +5973,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activeActivity = this;
+        TvWebViewCompat.noteActiveActivity(this);
         foreground = true;
         startupResumed = true;
         openStartupHomeIfResumed();
@@ -5763,6 +6025,8 @@ public final class MainActivity extends Activity {
         cancelActiveTransition();
         PrivacySpace.cancelPrompt(this);
         if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
+        if (nextEpisodePreloader != null) nextEpisodePreloader.cancelPendingOnly();
+        PlaybackController.releaseParkedKernelPlayer(this);
         finishSeek(false);
         if (playbackLoading != null) {
             pendingHistoryMigration = null;
@@ -5804,6 +6068,8 @@ public final class MainActivity extends Activity {
         super.onStop();
         if (current != null && current.player && !prepared) {
             CrashReportStore.notePlayerState(this, CrashReportStore.ExitPhase.PLAYER_RELEASE);
+        } else if (current != null && current.player) {
+            CrashReportStore.clearPreApi30BreadcrumbSyncIfSamePid(this);
         }
         PlaybackController.suspendStoppedPlayback(this);
         if (player != null)
@@ -5811,6 +6077,8 @@ public final class MainActivity extends Activity {
                 player.pause();
                 playing = false;
                 if (embyReporter != null) embyReporter.update(player.getCurrentPosition(), true);
+                if (fnosReporter != null)
+                    fnosReporter.update(player.getCurrentPosition(), player.getDuration(), true);
                 if (playStatus != null) playStatus.setText("已暂停 · 按确认继续");
             } catch (Exception e) {
                 AppLog.w("MainActivity", "pause player onStop failed", e);
@@ -5819,6 +6087,10 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pendingHomeMenuAction != null) {
+            ui.removeCallbacks(pendingHomeMenuAction);
+            pendingHomeMenuAction = null;
+        }
         CloudSyncDialog.cancel(this);
         if (isTvDevice() && privateMode && !switchingPrivacy) VideoMarkerRepository.clearPrivate();
         if (privateMode && isFinishing() && !switchingPrivacy) {
@@ -5829,11 +6101,19 @@ public final class MainActivity extends Activity {
             PrivacySpace.active = false;
         }
         if (activeActivity == this) activeActivity = null;
+        TvWebViewCompat.clearActiveActivity(this);
         RemoteNoticeManager.get(this).onActivityDestroyed(this);
         cancelActiveTransition();
         dismissOnboarding();
         clearPlaybackLoading();
         NetdiskQrBubble.dismissActive(false);
+        if (appDialog != null) {
+            try {
+                if (appDialog.isShowing()) appDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            appDialog = null;
+        }
         if (accountDialog != null) {
             try {
                 if (accountDialog.isShowing()) accountDialog.dismiss();
@@ -5845,6 +6125,7 @@ public final class MainActivity extends Activity {
         SourcePicker.clearCachedShell(this);
         detachRetainedHistoryRoot();
         if (phoneConfig != null) phoneConfig.close();
+        TvRemoteConfigDialog.onActivityDestroyed(this);
         stopCastService();
         stopSpiderGateway();
         if (marcoRemote != null) {
@@ -5859,6 +6140,11 @@ public final class MainActivity extends Activity {
         stopMagnet();
         generation++;
         releasePlayer();
+        if (nextEpisodePreloader != null) {
+            nextEpisodePreloader.shutdown();
+            nextEpisodePreloader = null;
+        }
+        TvIosFrostedGlassDrawable.clearStaticCaches();
         if (isFinishing() || activeActivity == null) {
             BlurayIsoProxy.releaseInactiveLeases(null, "");
         }

@@ -39,6 +39,61 @@ final class ImageLoader {
     private static final java.util.Map<String, InFlightEntry> IN_FLIGHT = new java.util.HashMap<>();
     private static final java.util.WeakHashMap<ImageView, Boolean> DETAIL_FLAGS =
             new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<ImageView, PendingTitleSpec> PENDING_TITLE_VIEWS =
+            new java.util.WeakHashMap<>();
+    private static final okhttp3.OkHttpClient TITLE_METADATA_HTTP = buildTitleMetadataHttp();
+
+    private static okhttp3.OkHttpClient buildTitleMetadataHttp() {
+        try {
+            Cms.ensureApi23RootTrust();
+        } catch (Throwable ignored) {
+        }
+        return new okhttp3.OkHttpClient.Builder()
+                .connectTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .callTimeout(6000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .connectionPool(
+                        new okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
+                .dns(
+                        hostname -> {
+                            try {
+                                java.util.List<java.net.InetAddress> raw =
+                                        okhttp3.Dns.SYSTEM.lookup(hostname);
+                                java.util.List<java.net.InetAddress> clean =
+                                        new java.util.ArrayList<>(raw.size());
+                                for (java.net.InetAddress addr : raw) {
+                                    if (addr == null
+                                            || addr.isAnyLocalAddress()
+                                            || addr.isLoopbackAddress()
+                                            || addr.isMulticastAddress()) {
+                                        continue;
+                                    }
+                                    clean.add(addr);
+                                }
+                                if (!clean.isEmpty()) return clean;
+                            } catch (java.net.UnknownHostException ignored) {
+                            }
+                            java.util.List<java.net.InetAddress> doh = Cms.resolveViaDoh(hostname);
+                            if (!doh.isEmpty()) return doh;
+                            throw new java.net.UnknownHostException(hostname);
+                        })
+                .build();
+    }
+
+    private static final class PendingTitleSpec {
+        final Cms.Video video;
+        final boolean compact;
+        final int maxWidthPx;
+        final int maxHeightPx;
+
+        PendingTitleSpec(Cms.Video video, boolean compact, int maxWidthPx, int maxHeightPx) {
+            this.video = video;
+            this.compact = compact;
+            this.maxWidthPx = maxWidthPx;
+            this.maxHeightPx = maxHeightPx;
+        }
+    }
+
     private static final java.util.Map<String, String> HERO_HD_URL_CACHE =
             java.util.Collections.synchronizedMap(
                     new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
@@ -47,6 +102,26 @@ final class ImageLoader {
                             return size() > 160;
                         }
                     });
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long>
+            HERO_HD_NEGATIVE_UNTIL = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long HERO_HD_NEGATIVE_TTL_MS = 5L * 60L * 1000L;
+
+    private static final class HeroWaiter {
+        final int ticket;
+        final String heroTag;
+        final java.lang.ref.WeakReference<ImageView> imageRef;
+        final BitmapCallback callback;
+
+        HeroWaiter(int ticket, String heroTag, ImageView image, BitmapCallback callback) {
+            this.ticket = ticket;
+            this.heroTag = heroTag;
+            this.imageRef = new java.lang.ref.WeakReference<>(image);
+            this.callback = callback;
+        }
+    }
+
+    private static final java.util.Map<String, java.util.List<HeroWaiter>> HERO_IN_FLIGHT =
+            new java.util.HashMap<>();
     private static final String DOUBAN_BID = "M9kL2pQ7xR4";
     private static final java.util.concurrent.ExecutorService TITLE_POSTER_POOL =
             java.util.concurrent.Executors.newFixedThreadPool(
@@ -117,16 +192,52 @@ final class ImageLoader {
             final boolean isPrivateSite,
             final boolean allowSyncDiskHit,
             final BitmapCallback onBitmapReady) {
-        if (a == null || video == null || image == null || a.isTerminating() || a.artwork.isShutdown())
-            return;
+        loadHeroHdPoster(a, video, image, isPrivateSite, allowSyncDiskHit, false, onBitmapReady);
+    }
+
+    /**
+     * Loads a crisp poster with SingleFlight waiter coalescing and non-blocking Stage-2 HD
+     * recovery offloaded to {@link #TITLE_POSTER_POOL} so {@code a.artwork} threads are never
+     * head-of-line blocked by slow third-party scraping across large History/Favorites lists.
+     *
+     * <p>When {@code compactCard} is {@code true} (list rows, poster walls, stacked cards), decodes
+     * at crisp card dimensions ({@code 360x540}) and stops immediately once a valid direct poster
+     * loads, only invoking fast Mainland-first fallback recovery when the direct URL is missing or
+     * broken.
+     */
+    static void loadHeroHdPoster(
+            final MainActivity a,
+            final Cms.Video video,
+            final ImageView image,
+            final boolean isPrivateSite,
+            final boolean allowSyncDiskHit,
+            final boolean compactCard,
+            final BitmapCallback onBitmapReady) {
+        if (a == null
+                || video == null
+                || image == null
+                || a.isTerminating()
+                || a.artwork.isShutdown()) return;
         final String rawAddress = normalizeArtworkAddress(video.poster);
         final String heroTag =
                 "hero-hd|" + rawAddress + "|" + (video.title == null ? "" : video.title);
         image.setTag(heroTag);
         final int ticket = a.generation;
-        final int targetW = Math.max(720, Math.min(960, (int) Math.round(a.windowWidth() * 0.68)));
-        final int targetH = Math.max(1080, Math.round(targetW * 1.5f));
-        final String heroCacheKey = "hero-hd|" + rawAddress + "|" + targetW + "x" + targetH;
+        final int targetW =
+                compactCard
+                        ? 360
+                        : Math.max(720, Math.min(960, (int) Math.round(a.windowWidth() * 0.68)));
+        final int targetH =
+                compactCard ? 540 : Math.max(1080, Math.round(targetW * 1.5f));
+        final String heroCacheKey =
+                (compactCard ? "card-hd|" : "hero-hd|")
+                        + rawAddress
+                        + "|"
+                        + (video.title == null ? "" : video.title.trim())
+                        + "|"
+                        + targetW
+                        + "x"
+                        + targetH;
         final String heroDiskKey =
                 rawAddress + "|" + (video.title == null ? "" : video.title.trim());
 
@@ -139,8 +250,8 @@ final class ImageLoader {
             return;
         }
 
-        // Instant synchronous disk-cache hydration for the lead Hero slide on cold start so
-        // frame 1 displays the cached immersive poster immediately with zero blank gap.
+        // Instant synchronous disk-cache hydration for lead visible cards so frame 1 displays
+        // cached artwork immediately with zero blank gap.
         if (allowSyncDiskHit && !isPrivateSite && !a.privateMode) {
             byte[] diskBytes = readHeroDiskPosterBytes(a, heroDiskKey);
             if (diskBytes != null) {
@@ -151,124 +262,183 @@ final class ImageLoader {
                     image.setAlpha(1f);
                     image.setImageBitmap(diskBmp);
                     if (onBitmapReady != null) onBitmapReady.onBitmap(diskBmp);
-                    if (isTrueHdPosterDimensions(diskBmp.getWidth(), diskBmp.getHeight())) {
+                    if (compactCard
+                            || isTrueHdPosterDimensions(diskBmp.getWidth(), diskBmp.getHeight())) {
                         return;
                     }
                 }
             }
         }
 
+        // Coalesce duplicate in-flight loads (e.g. stacked card bgIv + thumbIv or rapid list binds)
+        final HeroWaiter waiter = new HeroWaiter(ticket, heroTag, image, onBitmapReady);
+        final String flightKey = ticket + "|" + heroCacheKey;
+        synchronized (HERO_IN_FLIGHT) {
+            java.util.List<HeroWaiter> existing = HERO_IN_FLIGHT.get(flightKey);
+            if (existing != null) {
+                existing.add(waiter);
+                return;
+            }
+            java.util.List<HeroWaiter> list = new java.util.ArrayList<>(2);
+            list.add(waiter);
+            HERO_IN_FLIGHT.put(flightKey, list);
+        }
+
         Future<?> request =
                 RequestScope.submit(
                         a.artwork,
                         () -> {
-                            if (ticket != a.generation || a.isFinishing()) return;
-                            int currentPixels = 0;
-                            boolean currentIsHd = false;
-                            // 0. Fast async hero disk-cache hit (covers slides 1..4 on cold start)
-                            if (!isPrivateSite && !a.privateMode) {
-                                byte[] diskBytes = readHeroDiskPosterBytes(a, heroDiskKey);
-                                if (diskBytes != null) {
-                                    Bitmap diskBmp = decodeHeroBitmap(diskBytes, targetW, targetH);
-                                    if (diskBmp != null) {
-                                        if (ticket != a.generation
-                                                || Thread.currentThread().isInterrupted()) {
-                                            diskBmp.recycle();
-                                            return;
-                                        }
-                                        currentPixels = diskBmp.getWidth() * diskBmp.getHeight();
-                                        currentIsHd =
-                                                isTrueHdPosterDimensions(
-                                                        diskBmp.getWidth(), diskBmp.getHeight());
-                                        a.images.put(heroCacheKey, diskBmp);
-                                        deliverHeroBitmap(
-                                                a, ticket, heroTag, image, diskBmp, onBitmapReady);
-                                        if (currentIsHd) return;
-                                    }
-                                }
-                            }
-                            // 1. Fast first-pass decode of upgraded CMS poster URL
-                            if (Cms.isHttp(rawAddress) || rawAddress.startsWith("catpaw://")) {
-                                try {
-                                    Cms.ImageRequest source = Cms.imageRequest(rawAddress);
-                                    String resolvedUrl = Cms.normalizeHttp(source.url);
-                                    if (resolvedUrl.startsWith("catpaw://")) {
-                                        resolvedUrl =
-                                                new com.pilipala.catpaw.CatPawHost(a)
-                                                        .resolve(resolvedUrl);
-                                    }
-                                    String targetUrl = upgradePosterUrl(resolvedUrl, true);
-                                    byte[] bytes =
-                                            fetchPosterBytesWithFallback(
-                                                    a, source, resolvedUrl, targetUrl, true);
-                                    Bitmap bmp = decodeHeroBitmap(bytes, targetW, targetH);
-                                    if (bmp != null) {
-                                        if (ticket != a.generation
-                                                || Thread.currentThread().isInterrupted()) {
-                                            bmp.recycle();
-                                            return;
-                                        }
-                                        currentPixels = bmp.getWidth() * bmp.getHeight();
-                                        currentIsHd =
-                                                isTrueHdPosterDimensions(
-                                                        bmp.getWidth(), bmp.getHeight());
-                                        a.images.put(heroCacheKey, bmp);
-                                        if (!isPrivateSite && !a.privateMode) {
-                                            writeHeroDiskPosterBytes(a, heroDiskKey, bytes);
-                                        }
-                                        deliverHeroBitmap(
-                                                a, ticket, heroTag, image, bmp, onBitmapReady);
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                            }
-
-                            // 2. If CMS thumbnail is blurry (< 560x760), resolve true HD artwork
-                            if (!currentIsHd
-                                    && !isPrivateSite
-                                    && video.title != null
-                                    && !video.title.trim().isEmpty()) {
-                                try {
-                                    RequestScope.current().check();
-                                    String hdUrl = resolveTitleHdPosterUrl(a, video);
-                                    if (hdUrl != null && !hdUrl.isEmpty()) {
-                                        Cms.ImageRequest hdSrc = Cms.imageRequest(hdUrl);
-                                        String hdUpgraded = upgradePosterUrl(hdSrc.url, true);
-                                        byte[] hdBytes =
-                                                fetchPosterBytesWithFallback(
-                                                        a, hdSrc, hdSrc.url, hdUpgraded, true);
-                                        Bitmap hdBmp = decodeHeroBitmap(hdBytes, targetW, targetH);
-                                        if (hdBmp != null) {
-                                            int hdPixels = hdBmp.getWidth() * hdBmp.getHeight();
+                            boolean handedToStage2 = false;
+                            try {
+                                if (ticket != a.generation || a.isFinishing()) return;
+                                int currentPixels = 0;
+                                boolean currentSatisfies = false;
+                                // 0. Fast async hero disk-cache hit
+                                if (!isPrivateSite && !a.privateMode) {
+                                    byte[] diskBytes = readHeroDiskPosterBytes(a, heroDiskKey);
+                                    if (diskBytes != null) {
+                                        Bitmap diskBmp = decodeHeroBitmap(diskBytes, targetW, targetH);
+                                        if (diskBmp != null) {
                                             if (ticket != a.generation
                                                     || Thread.currentThread().isInterrupted()) {
-                                                hdBmp.recycle();
+                                                diskBmp.recycle();
                                                 return;
                                             }
-                                            if (currentPixels == 0
-                                                    || (hdBmp.getWidth() >= 500
-                                                            && hdPixels
-                                                                    > Math.round(
-                                                                            currentPixels
-                                                                                    * 1.25))) {
-                                                a.images.put(heroCacheKey, hdBmp);
-                                                if (!a.privateMode) {
-                                                    writeHeroDiskPosterBytes(
-                                                            a, heroDiskKey, hdBytes);
-                                                }
-                                                deliverHeroBitmap(
-                                                        a,
-                                                        ticket,
-                                                        heroTag,
-                                                        image,
-                                                        hdBmp,
-                                                        onBitmapReady);
-                                            } else {
-                                                hdBmp.recycle();
-                                            }
+                                            currentPixels =
+                                                    diskBmp.getWidth() * diskBmp.getHeight();
+                                            currentSatisfies =
+                                                    compactCard
+                                                            ? (diskBmp.getWidth() >= 120
+                                                                    && diskBmp.getHeight() >= 160)
+                                                            : isTrueHdPosterDimensions(
+                                                                    diskBmp.getWidth(),
+                                                                    diskBmp.getHeight());
+                                            a.images.put(heroCacheKey, diskBmp);
+                                            deliverHeroWaiters(a, flightKey, diskBmp, currentSatisfies);
+                                            if (currentSatisfies) return;
                                         }
                                     }
-                                } catch (Throwable ignored) {
+                                }
+                                // 1. Fast first-pass decode of direct/upgraded CMS poster URL
+                                if (Cms.isHttp(rawAddress) || rawAddress.startsWith("catpaw://")) {
+                                    try {
+                                        Cms.ImageRequest source = Cms.imageRequest(rawAddress);
+                                        String resolvedUrl = Cms.normalizeHttp(source.url);
+                                        if (resolvedUrl.startsWith("catpaw://")) {
+                                            resolvedUrl =
+                                                    new com.pilipala.catpaw.CatPawHost(a)
+                                                            .resolve(resolvedUrl);
+                                        }
+                                        String targetUrl = upgradePosterUrl(resolvedUrl, !compactCard);
+                                        byte[] bytes =
+                                                fetchPosterBytesWithFallback(
+                                                        a,
+                                                        source,
+                                                        resolvedUrl,
+                                                        targetUrl,
+                                                        !compactCard);
+                                        Bitmap bmp = decodeHeroBitmap(bytes, targetW, targetH);
+                                        if (bmp != null) {
+                                            if (ticket != a.generation
+                                                    || Thread.currentThread().isInterrupted()) {
+                                                bmp.recycle();
+                                                return;
+                                            }
+                                            currentPixels = bmp.getWidth() * bmp.getHeight();
+                                            currentSatisfies =
+                                                    compactCard
+                                                            ? (bmp.getWidth() >= 120
+                                                                    && bmp.getHeight() >= 160)
+                                                            : isTrueHdPosterDimensions(
+                                                                    bmp.getWidth(),
+                                                                    bmp.getHeight());
+                                            a.images.put(heroCacheKey, bmp);
+                                            if (!isPrivateSite && !a.privateMode) {
+                                                writeHeroDiskPosterBytes(a, heroDiskKey, bytes);
+                                            }
+                                            deliverHeroWaiters(a, flightKey, bmp, currentSatisfies);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+
+                                // 2. Offload missing/broken or sub-HD upgrade OFF a.artwork onto
+                                // TITLE_POSTER_POOL so remaining cards never stall behind scraping!
+                                if (!currentSatisfies
+                                        && !isPrivateSite
+                                        && !a.privateMode
+                                        && video.title != null
+                                        && !video.title.trim().isEmpty()) {
+                                    final int basePixels = currentPixels;
+                                    handedToStage2 = true;
+                                    TITLE_POSTER_POOL.execute(
+                                            () -> {
+                                                try {
+                                                    if (ticket != a.generation || a.isFinishing()) {
+                                                        return;
+                                                    }
+                                                    String hdUrl =
+                                                            resolveTitleHdPosterUrl(
+                                                                    a, video, compactCard);
+                                                    if (hdUrl != null && !hdUrl.isEmpty()) {
+                                                        Cms.ImageRequest hdSrc =
+                                                                Cms.imageRequest(hdUrl);
+                                                        String hdUpgraded =
+                                                                upgradePosterUrl(
+                                                                        hdSrc.url, !compactCard);
+                                                        byte[] hdBytes =
+                                                                fetchPosterBytesWithFallback(
+                                                                        a,
+                                                                        hdSrc,
+                                                                        hdSrc.url,
+                                                                        hdUpgraded,
+                                                                        !compactCard);
+                                                        Bitmap hdBmp =
+                                                                decodeHeroBitmap(
+                                                                        hdBytes, targetW, targetH);
+                                                        if (hdBmp != null) {
+                                                            int hdPixels =
+                                                                    hdBmp.getWidth()
+                                                                            * hdBmp.getHeight();
+                                                            if (ticket != a.generation
+                                                                    || Thread.currentThread()
+                                                                            .isInterrupted()) {
+                                                                hdBmp.recycle();
+                                                                return;
+                                                            }
+                                                            if (basePixels == 0
+                                                                    || (hdBmp.getWidth() >= 480
+                                                                            && hdPixels
+                                                                                    > Math.round(
+                                                                                            basePixels
+                                                                                                    * 1.25))) {
+                                                                a.images.put(heroCacheKey, hdBmp);
+                                                                if (!a.privateMode) {
+                                                                    writeHeroDiskPosterBytes(
+                                                                            a,
+                                                                            heroDiskKey,
+                                                                            hdBytes);
+                                                                }
+                                                                deliverHeroWaiters(
+                                                                        a, flightKey, hdBmp, true);
+                                                                return;
+                                                            }
+                                                            hdBmp.recycle();
+                                                        }
+                                                    }
+                                                } catch (Throwable ignored) {
+                                                } finally {
+                                                    synchronized (HERO_IN_FLIGHT) {
+                                                        HERO_IN_FLIGHT.remove(flightKey);
+                                                    }
+                                                }
+                                            });
+                                }
+                            } finally {
+                                if (!handedToStage2) {
+                                    synchronized (HERO_IN_FLIGHT) {
+                                        HERO_IN_FLIGHT.remove(flightKey);
+                                    }
                                 }
                             }
                         });
@@ -276,6 +446,22 @@ final class ImageLoader {
             if (it.next().isDone()) it.remove();
         }
         a.artworkRequests.add(request);
+    }
+
+    private static void deliverHeroWaiters(
+            MainActivity a, String flightKey, Bitmap bmp, boolean removeFlight) {
+        java.util.List<HeroWaiter> snapshot;
+        synchronized (HERO_IN_FLIGHT) {
+            java.util.List<HeroWaiter> list =
+                    removeFlight ? HERO_IN_FLIGHT.remove(flightKey) : HERO_IN_FLIGHT.get(flightKey);
+            if (list == null || list.isEmpty()) return;
+            snapshot = new java.util.ArrayList<>(list);
+        }
+        for (HeroWaiter w : snapshot) {
+            ImageView iv = w.imageRef.get();
+            if (iv == null) continue;
+            deliverHeroBitmap(a, w.ticket, w.heroTag, iv, bmp, w.callback);
+        }
     }
 
     private static Bitmap decodeHeroBitmap(byte[] bytes, int targetW, int targetH) {
@@ -332,77 +518,112 @@ final class ImageLoader {
                 });
     }
 
-    private static String resolveTitleHdPosterUrl(MainActivity a, Cms.Video video) {
+    private static String resolveTitleHdPosterUrl(
+            MainActivity a, Cms.Video video, boolean preferFastMainland) {
         SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(video.title);
         String cleanTitle = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
         if (cleanTitle == null || cleanTitle.trim().isEmpty()) return "";
         cleanTitle = cleanTitle.trim();
         String year = video.year == null ? "" : video.year.trim();
-        String cacheKey = cleanTitle + "|" + year;
+        String cacheKey = (preferFastMainland ? "fast|" : "hd|") + cleanTitle + "|" + year;
         String cached = HERO_HD_URL_CACHE.get(cacheKey);
         if (cached != null) return cached;
+        Long negUntil = HERO_HD_NEGATIVE_UNTIL.get(cacheKey);
+        if (negUntil != null && negUntil.longValue() > System.currentTimeMillis()) {
+            return "";
+        }
 
         String found = "";
         try {
-            // 1. User-configured TMDB (highest reliability, clean official w780 vertical posters)
-            if (TmdbService.isConfigured(a)) {
-                found = queryTmdbHdPosterUrl(a, cleanTitle);
-            }
-            // 2. Douban Rexxar / Subject Suggest -> upgraded l_ratio_poster (zero API key, 1080p+ official)
-            if (found.isEmpty()) {
+            if (preferFastMainland) {
+                // Fast Mainland recovery for broken/empty History & Favorites card posters
+                // (100-250ms Douban direct before TMDB public gallery).
                 found = queryDoubanRexxarPosterUrl(cleanTitle, year);
-            }
-            if (found.isEmpty()) {
-                found = queryDoubanHdPosterUrl(cleanTitle, year);
-            }
-            // 3. Bangumi API -> images.large (official anime/drama HD key art)
-            if (found.isEmpty()) {
-                found = queryBangumiHdPosterUrl(cleanTitle);
-            }
-            // 4. Baidu Baike OpenAPI -> raw bcebos poster
-            if (found.isEmpty()) {
-                found = queryBaikeHdPosterUrl(cleanTitle);
+                if (found.isEmpty()) {
+                    found = queryDoubanHdPosterUrl(cleanTitle, year);
+                }
+                if (found.isEmpty() && TmdbService.isPublicGalleryArtworkAllowed(a)) {
+                    found =
+                            TmdbService.resolveBestTextlessPosterUrlSync(
+                                    a, 0, "", cleanTitle, year, "w500");
+                }
+            } else {
+                // 1. Clean textless TMDB portrait poster first (supports both API key & built-in
+                // keyless public gallery via media.themoviedb.org mirror + DoH)
+                if (TmdbService.isPublicGalleryArtworkAllowed(a)) {
+                    found =
+                            TmdbService.resolveBestTextlessPosterUrlSync(
+                                    a, 0, "", cleanTitle, year, "w780");
+                }
+                if (found.isEmpty()
+                        && TmdbService.isConfigured(a)
+                        && !TmdbService.isDirectTransportCoolingDown(a)) {
+                    found = queryTmdbHdPosterUrl(a, cleanTitle);
+                }
+                // 2. Douban Rexxar / Subject Suggest -> upgraded l_ratio_poster
+                if (found.isEmpty()) {
+                    found = queryDoubanRexxarPosterUrl(cleanTitle, year);
+                }
+                if (found.isEmpty()) {
+                    found = queryDoubanHdPosterUrl(cleanTitle, year);
+                }
+                // 3. Bangumi API -> images.large
+                if (found.isEmpty()) {
+                    found = queryBangumiHdPosterUrl(cleanTitle);
+                }
+                // 4. Baidu Baike OpenAPI -> raw bcebos poster
+                if (found.isEmpty()) {
+                    found = queryBaikeHdPosterUrl(cleanTitle);
+                }
             }
         } catch (Throwable ignored) {
         }
-        HERO_HD_URL_CACHE.put(cacheKey, found);
+        if (Cms.isHttp(found)) {
+            HERO_HD_URL_CACHE.put(cacheKey, found);
+            HERO_HD_NEGATIVE_UNTIL.remove(cacheKey);
+        } else {
+            if (HERO_HD_NEGATIVE_UNTIL.size() > 256) HERO_HD_NEGATIVE_UNTIL.clear();
+            HERO_HD_NEGATIVE_UNTIL.put(
+                    cacheKey, Long.valueOf(System.currentTimeMillis() + HERO_HD_NEGATIVE_TTL_MS));
+        }
         return found;
     }
 
     private static String fetchJsonText(String url, String referer, String cookie) {
-        HttpURLConnection conn = null;
         try {
-            conn = ProxyAddress.openHttpConnection(new URL(url));
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(4500);
-            conn.setRequestProperty("User-Agent", BROWSER_IMAGE_UA);
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+            RequestScope.checkCurrent();
+            okhttp3.Request.Builder rb =
+                    new okhttp3.Request.Builder()
+                            .url(url)
+                            .header("User-Agent", BROWSER_IMAGE_UA)
+                            .header("Accept", "application/json, text/plain, */*");
             if (referer != null && !referer.isEmpty()) {
-                conn.setRequestProperty("Referer", referer);
+                rb.header("Referer", referer);
             }
             if (cookie != null && !cookie.isEmpty()) {
-                conn.setRequestProperty("Cookie", cookie);
+                rb.header("Cookie", cookie);
             }
-            RequestScope.attach(conn);
-            if (conn.getResponseCode() != 200) return "";
-            try (InputStream in = conn.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    RequestScope.checkCurrent();
-                    if (out.size() + n > 512 * 1024) break;
-                    out.write(buf, 0, n);
+            final okhttp3.Call call = TITLE_METADATA_HTTP.newCall(rb.build());
+            final Runnable cancelCall = call::cancel;
+            RequestScope.onCancel(cancelCall);
+            try (okhttp3.Response resp = call.execute()) {
+                if (resp.code() != 200 || resp.body() == null) return "";
+                try (InputStream in = resp.body().byteStream()) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        RequestScope.checkCurrent();
+                        if (out.size() + n > 512 * 1024) break;
+                        out.write(buf, 0, n);
+                    }
+                    return new String(out.toByteArray(), "UTF-8");
                 }
-                return new String(out.toByteArray(), "UTF-8");
+            } finally {
+                RequestScope.offCancel(cancelCall);
             }
         } catch (Throwable ignored) {
             return "";
-        } finally {
-            if (conn != null) {
-                RequestScope.detach(conn);
-                conn.disconnect();
-            }
         }
     }
 
@@ -446,17 +667,27 @@ final class ImageLoader {
         return "";
     }
 
-    private static String queryDoubanRexxarPosterUrl(String cleanTitle, String year) {
+    private static boolean posterTitleMatches(String candidateTitle, String queryTitle) {
+        if (candidateTitle == null || queryTitle == null) return false;
+        String c = candidateTitle.trim().toLowerCase(Locale.ROOT);
+        String q = queryTitle.trim().toLowerCase(Locale.ROOT);
+        if (c.isEmpty() || q.isEmpty()) return false;
+        if (c.equals(q) || c.contains(q) || q.contains(c)) return true;
+        String cNorm = c.replaceAll("[\\s·:：\\-—_（）()【】\\[\\]《》!！?？,，.。]+", "");
+        String qNorm = q.replaceAll("[\\s·:：\\-—_（）()【】\\[\\]《》!！?？,，.。]+", "");
+        return !cNorm.isEmpty()
+                && !qNorm.isEmpty()
+                && (cNorm.equals(qNorm) || cNorm.contains(qNorm) || qNorm.contains(cNorm));
+    }
+
+    private static String parseDoubanSearchItemsForPoster(
+            String body, String cleanTitle, String baseTitle, String year) {
+        if (body == null || !body.trim().startsWith("{")) return "";
         try {
-            String url =
-                    "https://m.douban.com/rexxar/api/v2/search?q="
-                            + java.net.URLEncoder.encode(cleanTitle, "UTF-8")
-                            + "&type=movie&start=0&count=5";
-            String body = fetchJsonText(url, "https://m.douban.com/search/", null);
-            if (body == null || !body.trim().startsWith("{")) return "";
             org.json.JSONObject obj = new org.json.JSONObject(body);
             org.json.JSONObject subjects = obj.optJSONObject("subjects");
-            org.json.JSONArray items = subjects == null ? null : subjects.optJSONArray("items");
+            org.json.JSONArray items =
+                    subjects == null ? obj.optJSONArray("items") : subjects.optJSONArray("items");
             if (items == null || items.length() == 0) return "";
             String bestFallback = "";
             String firstValid = "";
@@ -464,8 +695,24 @@ final class ImageLoader {
                 org.json.JSONObject entry = items.optJSONObject(i);
                 if (entry == null) continue;
                 org.json.JSONObject target = entry.optJSONObject("target");
-                if (target == null) continue;
+                if (target == null) target = entry;
+                String targetType =
+                        entry.optString("target_type", target.optString("type", "")).trim();
+                if ("celebrity".equalsIgnoreCase(targetType)
+                        || "person".equalsIgnoreCase(targetType)
+                        || "book".equalsIgnoreCase(targetType)
+                        || "music".equalsIgnoreCase(targetType)) {
+                    continue;
+                }
                 String cover = target.optString("cover_url", "").trim();
+                if (cover.isEmpty() && target.optJSONObject("pic") != null) {
+                    cover =
+                            target.optJSONObject("pic")
+                                    .optString(
+                                            "large",
+                                            target.optJSONObject("pic").optString("normal", ""))
+                                    .trim();
+                }
                 if (!Cms.isHttp(cover)
                         || cover.contains("/personage/")
                         || cover.contains("/celebrity/")
@@ -477,9 +724,8 @@ final class ImageLoader {
                 String title = target.optString("title", "").trim();
                 String itemYear = target.optString("year", "").trim();
                 boolean titleMatch =
-                        title.equalsIgnoreCase(cleanTitle)
-                                || title.contains(cleanTitle)
-                                || (!title.isEmpty() && cleanTitle.contains(title));
+                        posterTitleMatches(title, cleanTitle)
+                                || (!baseTitle.isEmpty() && posterTitleMatches(title, baseTitle));
                 if (!year.isEmpty() && year.equals(itemYear) && titleMatch) {
                     return resolvedCover;
                 }
@@ -488,6 +734,38 @@ final class ImageLoader {
                 }
             }
             return !bestFallback.isEmpty() ? bestFallback : firstValid;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String queryDoubanRexxarPosterUrl(String cleanTitle, String year) {
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(cleanTitle);
+        String baseTitle = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        baseTitle = baseTitle == null ? "" : baseTitle.trim();
+        try {
+            String encoded = java.net.URLEncoder.encode(cleanTitle, "UTF-8");
+            String wxUrl =
+                    "https://m.douban.com/rexxar/api/v2/search/weixin?q=" + encoded + "&count=8";
+            String wxBody = fetchJsonText(wxUrl, "https://m.douban.com/", "bid=" + DOUBAN_BID);
+            String found = parseDoubanSearchItemsForPoster(wxBody, cleanTitle, baseTitle, year);
+            if (!found.isEmpty()) return found;
+            if (!baseTitle.isEmpty() && !baseTitle.equals(cleanTitle)) {
+                String baseWxUrl =
+                        "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                                + java.net.URLEncoder.encode(baseTitle, "UTF-8")
+                                + "&count=8";
+                String baseWxBody =
+                        fetchJsonText(baseWxUrl, "https://m.douban.com/", "bid=" + DOUBAN_BID);
+                found = parseDoubanSearchItemsForPoster(baseWxBody, cleanTitle, baseTitle, year);
+                if (!found.isEmpty()) return found;
+            }
+            String legacyUrl =
+                    "https://m.douban.com/rexxar/api/v2/search?q="
+                            + encoded
+                            + "&type=movie&start=0&count=5";
+            String legacyBody = fetchJsonText(legacyUrl, "https://m.douban.com/search/", null);
+            return parseDoubanSearchItemsForPoster(legacyBody, cleanTitle, baseTitle, year);
         } catch (Throwable ignored) {
             return "";
         }
@@ -509,11 +787,22 @@ final class ImageLoader {
     }
 
     private static String queryDoubanHdPosterUrl(String cleanTitle, String year) {
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(cleanTitle);
+        String baseTitle = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        baseTitle = baseTitle == null ? "" : baseTitle.trim();
         try {
             String url =
                     "https://movie.douban.com/j/subject_suggest?q="
                             + java.net.URLEncoder.encode(cleanTitle, "UTF-8");
             String body = fetchJsonText(url, "https://movie.douban.com/", "bid=" + DOUBAN_BID);
+            if ((body == null || !body.trim().startsWith("[") || "[]".equals(body.trim()))
+                    && !baseTitle.isEmpty()
+                    && !baseTitle.equals(cleanTitle)) {
+                url =
+                        "https://movie.douban.com/j/subject_suggest?q="
+                                + java.net.URLEncoder.encode(baseTitle, "UTF-8");
+                body = fetchJsonText(url, "https://movie.douban.com/", "bid=" + DOUBAN_BID);
+            }
             if (body == null || !body.trim().startsWith("[")) return "";
             org.json.JSONArray arr = new org.json.JSONArray(body);
             String bestFallback = "";
@@ -532,13 +821,13 @@ final class ImageLoader {
                 String title = it.optString("title", "").trim();
                 String itemYear = it.optString("year", "").trim();
                 String upgraded = upgradePosterUrl(img, true);
-                if (!year.isEmpty() && year.equals(itemYear) && title.contains(cleanTitle)) {
+                boolean matched =
+                        posterTitleMatches(title, cleanTitle)
+                                || (!baseTitle.isEmpty() && posterTitleMatches(title, baseTitle));
+                if (!year.isEmpty() && year.equals(itemYear) && matched) {
                     return upgraded;
                 }
-                if (bestFallback.isEmpty()
-                        && (title.equalsIgnoreCase(cleanTitle)
-                                || title.contains(cleanTitle)
-                                || cleanTitle.contains(title))) {
+                if (bestFallback.isEmpty() && matched) {
                     bestFallback = upgraded;
                 }
             }
@@ -609,6 +898,9 @@ final class ImageLoader {
         synchronized (IN_FLIGHT) {
             IN_FLIGHT.clear();
         }
+        synchronized (HERO_IN_FLIGHT) {
+            HERO_IN_FLIGHT.clear();
+        }
         final boolean activityTerminating = a == null || a.isTerminating();
         synchronized (TITLE_POSTER_WAITERS) {
             for (java.util.List<TitlePosterWaiter> list : TITLE_POSTER_WAITERS.values()) {
@@ -617,9 +909,7 @@ final class ImageLoader {
                     TitlePosterWaiter w = list.get(i);
                     MainActivity act = w.activityRef.get();
                     boolean deadAct =
-                            act == null
-                                    || act.isTerminating()
-                                    || (activityTerminating && act == a);
+                            act == null || act.isTerminating() || (activityTerminating && act == a);
                     if (deadAct || w.imageRef.get() == null) {
                         list.remove(i);
                     }
@@ -641,6 +931,29 @@ final class ImageLoader {
         }
     }
 
+    /** Clears hero URL/RAM/disk poster caches when TMDB credentials or mirrors change. */
+    static void clearHeroArtworkCaches(MainActivity a) {
+        HERO_HD_URL_CACHE.clear();
+        HERO_HD_NEGATIVE_UNTIL.clear();
+        if (a == null) return;
+        if (a.images != null) {
+            a.images.evictAll();
+        }
+        try {
+            File dir = new File(a.getCacheDir(), "hero_posters_v1");
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    try {
+                        f.delete();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * Reloads any attached {@link ImageView} whose in-flight poster fetch was cancelled while
      * navigating to another screen (e.g. Home -> Detail -> Back to cached Home).
@@ -658,6 +971,15 @@ final class ImageLoader {
                         detail = Boolean.TRUE.equals(DETAIL_FLAGS.get(iv));
                     }
                     poster(a, url, iv, detail);
+                } else if (url.startsWith("pending-title:")) {
+                    PendingTitleSpec spec;
+                    synchronized (PENDING_TITLE_VIEWS) {
+                        spec = PENDING_TITLE_VIEWS.get(iv);
+                    }
+                    if (spec != null && spec.video != null) {
+                        posterWithTitleFallback(
+                                a, spec.video, iv, spec.compact, spec.maxWidthPx, spec.maxHeightPx);
+                    }
                 }
             }
             return;
@@ -702,8 +1024,11 @@ final class ImageLoader {
             final boolean compact,
             final int maxWidthPx,
             final int maxHeightPx) {
-        if (a == null || video == null || image == null || a.isTerminating() || a.artwork.isShutdown())
-            return;
+        if (a == null
+                || video == null
+                || image == null
+                || a.isTerminating()
+                || a.artwork.isShutdown()) return;
         String current = video.poster == null ? "" : video.poster.trim();
         if (Cms.isHttp(current) || current.startsWith("catpaw://")) {
             if (compact) {
@@ -714,7 +1039,8 @@ final class ImageLoader {
             return;
         }
         final String cleanTitle =
-                SeasonParser.stripSeriesEditionSuffix(video.title == null ? "" : video.title).trim();
+                SeasonParser.stripSeriesEditionSuffix(video.title == null ? "" : video.title)
+                        .trim();
         if (cleanTitle.isEmpty()) {
             image.setImageDrawable(null);
             return;
@@ -735,11 +1061,16 @@ final class ImageLoader {
             return;
         }
         final String pendingTag = "pending-title:" + cacheKey;
+        synchronized (PENDING_TITLE_VIEWS) {
+            PENDING_TITLE_VIEWS.put(
+                    image, new PendingTitleSpec(video, compact, maxWidthPx, maxHeightPx));
+        }
         image.setTag(pendingTag);
         image.setImageDrawable(null);
         if (a.privateMode) return;
         final TitlePosterWaiter waiter =
-                new TitlePosterWaiter(a, video, image, pendingTag, compact, maxWidthPx, maxHeightPx);
+                new TitlePosterWaiter(
+                        a, video, image, pendingTag, compact, maxWidthPx, maxHeightPx);
         final boolean leader;
         synchronized (TITLE_POSTER_WAITERS) {
             java.util.List<TitlePosterWaiter> list = TITLE_POSTER_WAITERS.get(cacheKey);
@@ -755,6 +1086,9 @@ final class ImageLoader {
         }
         if (!leader) return;
         final String rawTitleSnap = video.title;
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(cleanTitle);
+        String parsedBase = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        final String baseTitleSnap = parsedBase == null ? "" : parsedBase.trim();
         try {
             TITLE_POSTER_POOL.execute(
                     () -> {
@@ -762,9 +1096,15 @@ final class ImageLoader {
                         try {
                             if (resolved == null || resolved.isEmpty()) {
                                 MainActivity leadAct = waiter.activityRef.get();
-                                // Prefer TMDB first when configured (fast & unthrottled via Global DoH)
+                                // Prefer TMDB first when configured (fast & unthrottled via Global
+                                // DoH)
                                 if (leadAct != null && TmdbService.isAllowedForArtwork(leadAct)) {
                                     resolved = queryTmdbHdPosterUrl(leadAct, cleanTitle);
+                                    if ((resolved == null || resolved.isEmpty())
+                                            && !baseTitleSnap.isEmpty()
+                                            && !baseTitleSnap.equals(cleanTitle)) {
+                                        resolved = queryTmdbHdPosterUrl(leadAct, baseTitleSnap);
+                                    }
                                     if ((resolved == null || resolved.isEmpty())
                                             && rawTitleSnap != null
                                             && !cleanTitle.equals(rawTitleSnap.trim())) {
@@ -786,6 +1126,19 @@ final class ImageLoader {
                                 }
                                 if (resolved == null || resolved.isEmpty()) {
                                     resolved = queryBangumiHdPosterUrl(cleanTitle);
+                                }
+                                if ((resolved == null || resolved.isEmpty())
+                                        && !baseTitleSnap.isEmpty()
+                                        && !baseTitleSnap.equals(cleanTitle)) {
+                                    resolved = queryBangumiHdPosterUrl(baseTitleSnap);
+                                }
+                                if (resolved == null || resolved.isEmpty()) {
+                                    resolved = queryBaikeHdPosterUrl(cleanTitle);
+                                }
+                                if ((resolved == null || resolved.isEmpty())
+                                        && !baseTitleSnap.isEmpty()
+                                        && !baseTitleSnap.equals(cleanTitle)) {
+                                    resolved = queryBaikeHdPosterUrl(baseTitleSnap);
                                 }
                                 if (resolved != null && Cms.isHttp(resolved)) {
                                     HERO_HD_URL_CACHE.put(cacheKey, resolved);
@@ -1255,6 +1608,7 @@ final class ImageLoader {
         String[] candidates = candidateList.toArray(new String[0]);
         Exception lastError = null;
         java.util.HashSet<String> tried = new java.util.HashSet<>();
+        java.util.HashSet<String> deadHosts = new java.util.HashSet<>();
         boolean hasCustomUa = source.headers.containsKey("User-Agent");
         String[] userAgents =
                 hasCustomUa
@@ -1264,6 +1618,13 @@ final class ImageLoader {
             if (candidate == null || candidate.isEmpty() || !tried.add(candidate)) continue;
             byte[] cached = readDiskCachedPoster(a, candidate);
             if (cached != null) return cached;
+            String candHost = "";
+            try {
+                String h = new URL(candidate).getHost();
+                if (h != null) candHost = h.toLowerCase(Locale.ROOT);
+            } catch (Exception ignored) {
+            }
+            if (!candHost.isEmpty() && deadHosts.contains(candHost)) continue;
             if (candidate.contains("image.tmdb.org/")) {
                 byte[] dohBytes =
                         TmdbService.fetchImageBytesWithDoh(
@@ -1296,8 +1657,8 @@ final class ImageLoader {
                                 connection.setRequestProperty(h.getKey(), h.getValue());
                         }
                         applyArtworkHeaders(connection, currentUrl, source.headers);
-                        connection.setConnectTimeout(4500);
-                        connection.setReadTimeout(5500);
+                        connection.setConnectTimeout(2800);
+                        connection.setReadTimeout(4200);
                         if (!hasCustomUa && ua != null) {
                             connection.setRequestProperty("User-Agent", ua);
                         }
@@ -1330,6 +1691,13 @@ final class ImageLoader {
                     }
                 } catch (Exception e) {
                     lastError = e;
+                    if (e instanceof java.net.UnknownHostException
+                            || e instanceof java.net.SocketTimeoutException
+                            || e instanceof java.net.ConnectException
+                            || e instanceof javax.net.ssl.SSLHandshakeException) {
+                        if (!candHost.isEmpty()) deadHosts.add(candHost);
+                        break;
+                    }
                 } finally {
                     if (connection != null) {
                         RequestScope.detach(connection);
@@ -1366,6 +1734,28 @@ final class ImageLoader {
                                 .replace("/view/photo/m/", "/view/photo/l/")
                                 .replace("/view/subject/s/", "/view/subject/l/")
                                 .replace("/view/subject/m/", "/view/subject/l/")
+                                .replace("/view/celebrity/s/public/", "/view/celebrity/l/public/")
+                                .replace("/view/celebrity/m/public/", "/view/celebrity/l/public/")
+                                .replace(
+                                        "/view/celebrity/small/public/",
+                                        "/view/celebrity/l/public/")
+                                .replace(
+                                        "/view/celebrity/medium/public/",
+                                        "/view/celebrity/l/public/")
+                                .replace(
+                                        "/view/celebrity/s_ratio_celebrity/public/",
+                                        "/view/celebrity/l/public/")
+                                .replace("/view/personage/s/public/", "/view/personage/l/public/")
+                                .replace("/view/personage/m/public/", "/view/personage/l/public/")
+                                .replace(
+                                        "/view/personage/small/public/",
+                                        "/view/personage/l/public/")
+                                .replace(
+                                        "/view/personage/medium/public/",
+                                        "/view/personage/l/public/")
+                                .replace(
+                                        "/view/personage/s_ratio_celebrity/public/",
+                                        "/view/personage/l/public/")
                                 .replace("/view/photo/large/", "/view/photo/l_ratio_poster/");
                 if (url.endsWith(".webp")) {
                     url = url.substring(0, url.length() - 5) + ".jpg";
@@ -1373,7 +1763,21 @@ final class ImageLoader {
             } else {
                 url =
                         url.replace("/s_ratio_poster/", "/m_ratio_poster/")
-                                .replace("/view/photo/spic/", "/view/photo/mpic/");
+                                .replace("/view/photo/spic/", "/view/photo/mpic/")
+                                .replace("/view/celebrity/s/public/", "/view/celebrity/m/public/")
+                                .replace(
+                                        "/view/celebrity/small/public/",
+                                        "/view/celebrity/m/public/")
+                                .replace(
+                                        "/view/celebrity/s_ratio_celebrity/public/",
+                                        "/view/celebrity/l/public/")
+                                .replace("/view/personage/s/public/", "/view/personage/m/public/")
+                                .replace(
+                                        "/view/personage/small/public/",
+                                        "/view/personage/m/public/")
+                                .replace(
+                                        "/view/personage/s_ratio_celebrity/public/",
+                                        "/view/personage/l/public/");
             }
         }
         if (url.contains("/t/p/")) {
@@ -1543,8 +1947,7 @@ final class ImageLoader {
                     veilColor = Color.argb(veilAlpha, 0, 0, 0);
                 } else {
                     MobileTheme.Palette p = a.mobilePalette();
-                    veilColor =
-                            MobileTheme.withAlpha(p.isDark ? 0x0A0B0E : p.bgCanvas, veilAlpha);
+                    veilColor = MobileTheme.withAlpha(p.isDark ? 0x0A0B0E : p.bgCanvas, veilAlpha);
                 }
                 canvas.drawColor(veilColor);
             }
