@@ -455,8 +455,8 @@ public final class MobileUiRedesignChecks {
                 hasHit(
                         MobileSettingsIndex.search("片源"),
                         MobileSettingsIndex.SUB_SOURCES,
-                        "ms-switch-site"),
-                "Pillar 4: MobileSettingsIndex.search(\"片源\") matches sources sub-page");
+                        "ms-manage-sources"),
+                "Pillar 4: MobileSettingsIndex.search(\"片源\") matches unified sources entry in sources sub-page");
 
         // Static icon/emoji hygiene
         String settingsSrc =
@@ -3761,8 +3761,9 @@ public final class MobileUiRedesignChecks {
                         && MobileCuratedDiscovery.heroEyebrowFor(vv).contains("综艺")
                         && parsedBili.size() == 1
                         && "胆大党".equals(parsedBili.get(0).title)
-                        && mobileHomeSrc.contains(
-                                "MobileCuratedDiscovery.buildMultiCategoryHeroItems()")
+                        && (mobileHomeSrc.contains(
+                                        "MobileCuratedDiscovery.buildMultiCategoryHeroItems()")
+                                || mobileHomeSrc.contains("buildConfiguredCuratedHeroItems("))
                         && mobileHomeSrc.contains("MobileCuratedDiscovery.heroEyebrowFor(")
                         && mobileCuratedSecSrc.contains("MobileCuratedDiscovery.ID_HOT_ANIME")
                         && mobileCuratedSecSrc.contains("buildDynamicSpotlightItems()"),
