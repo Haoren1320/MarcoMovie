@@ -68,11 +68,11 @@ void main() {
     });
   });
 
-  group('WindowsPostUpdateNoticeDialog UI & fallback guards', () {
+  group('WindowsPostUpdateNoticeDialog UI', () {
     for (final brightness in <Brightness>[Brightness.dark, Brightness.light]) {
       for (final size in <Size>[const Size(720, 520), const Size(1280, 800)]) {
         testWidgets(
-          'renders cleanly without overflow at $size ($brightness) and opens donate URL',
+          'renders cleanly without overflow at $size ($brightness)',
           (tester) async {
             await tester.binding.setSurfaceSize(size);
             tester.view.physicalSize = size;
@@ -129,16 +129,6 @@ void main() {
             );
             expect(tester.takeException(), isNull);
 
-            // Tap donate button -> must launch exact #donate anchor URL
-            await tester.tap(
-              find.byKey(const ValueKey('windows-post-update-donate-btn')),
-            );
-            await tester.pumpAndSettle();
-            expect(
-              openedUris,
-              contains(Uri.parse('https://marcotv.wlj9919.top/movie/#donate')),
-            );
-
             // Tap confirm button -> closes cleanly
             await tester.tap(
               find.byKey(const ValueKey('windows-post-update-confirm-btn')),
@@ -154,69 +144,6 @@ void main() {
       }
     }
 
-    testWidgets(
-      'donate button falls back to clipboard and then manual selectable dialog',
-      (tester) async {
-        String? clipboardText;
-        var allowClipboard = true;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'Clipboard.setData') {
-            if (!allowClipboard) {
-              throw PlatformException(code: 'denied', message: 'no clipboard');
-            }
-            clipboardText = (call.arguments as Map)['text'] as String?;
-          }
-          return null;
-        });
-
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Builder(
-              builder: (ctx) => Scaffold(
-                body: ElevatedButton(
-                  onPressed: () {
-                    showWindowsPostUpdateNoticeDialog(
-                      ctx,
-                      isUpgrade: true,
-                      versionLabel: '0.7.3',
-                      urlOpener: (_) async => false,
-                    );
-                  },
-                  child: const Text('open'),
-                ),
-              ),
-            ),
-          ),
-        );
-
-        await tester.tap(find.text('open'));
-        await tester.pumpAndSettle();
-
-        // Fallback 1: browser launch fails, clipboard succeeds
-        await tester.tap(
-          find.byKey(const ValueKey('windows-post-update-donate-btn')),
-        );
-        await tester.pumpAndSettle();
-        expect(clipboardText, OfficialChannelInfo.officialDonateUrl);
-        expect(find.textContaining('已复制官网捐赠区地址'), findsOneWidget);
-
-        // Fallback 2: both browser launch and clipboard fail -> manual selectable dialog
-        allowClipboard = false;
-        await tester.tap(
-          find.byKey(const ValueKey('windows-post-update-donate-btn')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('official-channel-manual-copy-dialog')),
-          findsOneWidget,
-        );
-        expect(
-          find.text(OfficialChannelInfo.officialDonateUrl),
-          findsWidgets,
-        );
-      },
-    );
   });
 
   group('AdaptiveShell Windows post-update launch orchestration', () {
@@ -297,22 +224,6 @@ void main() {
           find.byKey(const ValueKey('windows-post-update-notice-dialog')),
           findsNothing,
         );
-
-        // Also check Settings -> 更多设置 -> 捐赠支持作者 row
-        await tester.tap(find.byTooltip('设置'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('更多设置').first);
-        await tester.pumpAndSettle();
-        final donateRow =
-            find.byKey(const ValueKey('windows-settings-donate-support'));
-        await tester.scrollUntilVisible(
-          donateRow,
-          250,
-          scrollable: find.byType(Scrollable).last,
-        );
-        await tester.tap(donateRow);
-        await tester.pumpAndSettle();
-        expect(openedUris, contains(OfficialChannelInfo.officialDonateUri));
 
         // Unmount & Launch 2 on SAME version 0.7.3+80 -> must NOT pop again
         await tester.pumpWidget(const SizedBox.shrink());

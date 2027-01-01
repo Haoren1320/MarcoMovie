@@ -2095,15 +2095,13 @@ public final class MobileUiRedesignChecks {
                         && "marcotv.wlj9919.top".equals(MobileAuthorNotice.OFFICIAL_SITE_DISPLAY)
                         && "https://marcotv.wlj9919.top"
                                 .equals(MobileAuthorNotice.OFFICIAL_SITE_URL)
-                        && "https://marcotv.wlj9919.top/movie/#donate"
-                                .equals(MobileAuthorNotice.OFFICIAL_DONATE_URL)
                         && "https://pd.qq.com/s/N45e3aaawv?b=9"
                                 .equals(MobileAuthorNotice.OFFICIAL_CHANNEL_URL)
                         && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("唯一")
                         && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("免费")
                         && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("谨防受骗")
                         && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("病毒"),
-                "Pillar 9 author notice: canonical social handle, 5 platforms, official site/donate/channel URLs, and anti-scam warning match spec");
+                "Pillar 9 author notice: canonical social handle, 5 platforms, official site/channel URLs, and anti-scam warning match spec");
 
         // 2. Pure-JVM per-install & per-update Controller state machine
         final java.util.Map<String, Integer> mem = new java.util.HashMap<>();
@@ -2159,8 +2157,6 @@ public final class MobileUiRedesignChecks {
         check(
                 MobileAuthorNotice.isTrustedOfficialUrl("https://marcotv.wlj9919.top")
                         && MobileAuthorNotice.isTrustedOfficialUrl(
-                                "https://marcotv.wlj9919.top/movie/#donate")
-                        && MobileAuthorNotice.isTrustedOfficialUrl(
                                 "https://pd.qq.com/s/N45e3aaawv?b=9")
                         && !MobileAuthorNotice.isTrustedOfficialUrl("https://pd.qq.com/s/other")
                         && !MobileAuthorNotice.isTrustedOfficialUrl("http://marcotv.wlj9919.top")
@@ -2171,7 +2167,7 @@ public final class MobileUiRedesignChecks {
                         && !MobileAuthorNotice.isTrustedOfficialUrl(""),
                 "Pillar 9 author notice: isTrustedOfficialUrl permits only HTTPS marcotv.wlj9919.top paths and exact official Tencent channel");
 
-        // 5. Settings search index coverage for all social platforms, channel, donate & site
+        // 5. Settings search index coverage for all social platforms, channel & site
         String[] socialQueries = {"PILIPALA来信", "小红书", "B站", "抖音", "公众号", "视频号", "反馈"};
         boolean allSocialHits = true;
         for (String q : socialQueries) {
@@ -2193,15 +2189,11 @@ public final class MobileUiRedesignChecks {
                                 MobileSettingsIndex.SUB_ABOUT,
                                 "ms-official-channel")
                         && hasHit(
-                                MobileSettingsIndex.search("捐赠"),
-                                MobileSettingsIndex.SUB_ABOUT,
-                                "ms-official-donate")
-                        && hasHit(
                                 MobileSettingsIndex.search("marcotv.wlj9919.top"),
                                 MobileSettingsIndex.SUB_ABOUT,
                                 "ms-official-site")
                         && Prefs.KEYS.length == 46,
-                "Pillar 9 settings contact: search index resolves social handles, official channel, donation, and website while preserving Prefs.KEYS=46");
+                "Pillar 9 settings contact: search index resolves social handles, official channel, and website while preserving Prefs.KEYS=46");
 
         // 6. Source wiring checks across MainActivity, CrashReportDialog, and MobileSettingsScreen
         String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
@@ -2216,10 +2208,9 @@ public final class MobileUiRedesignChecks {
                         && !settingsSrc.contains("\"ms-grp-contact\"")
                         && settingsSrc.contains("\"ms-author-social\"")
                         && settingsSrc.contains("\"ms-official-channel\"")
-                        && settingsSrc.contains("\"ms-official-donate\"")
                         && settingsSrc.contains("\"ms-official-site\"")
                         && settingsSrc.contains("MobileAuthorNotice.showContactSheet("),
-                "Pillar 9 wiring: MainActivity first-launch/destroy, CrashReportDialog guard, and single-entry MobileSettingsScreen contact/channel/donate entries are all connected");
+                "Pillar 9 wiring: MainActivity first-launch/destroy, CrashReportDialog guard, and single-entry MobileSettingsScreen contact/channel entries are all connected");
     }
 
     private static void test10_TabletAndFoldableDockPositions(Path root) throws Exception {

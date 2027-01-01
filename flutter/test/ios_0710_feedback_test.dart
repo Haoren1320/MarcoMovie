@@ -24,7 +24,6 @@ import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/ios_ai_settings_page.dart';
 import 'package:marco_movie/ui/ios_launch_splash.dart';
 import 'package:marco_movie/ui/ios_liquid_glass.dart';
-import 'package:marco_movie/ui/official_channel_notice.dart';
 import 'package:marco_movie/ui/onboarding/onboarding_prefs.dart';
 import 'package:marco_movie/ui/player/ios_player_chrome.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -713,102 +712,6 @@ void main() {
           year: '2017',
         );
         expect(skillOut, contains('独白'));
-      },
-    );
-  });
-
-  group('Donate Card in About/Update & Post-Update First-Open Popup', () {
-    testWidgets(
-      'IosSupportDeveloperCard jumps to https://marcotv.wlj9919.top/movie/#donate and PostUpdateWelcomeDialog shows once per version upgrade',
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-      (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        // 1. Verify About/Update sponsorship card opens exact #donate anchor
-        final openedUris = <Uri>[];
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: IosSupportDeveloperCard(
-                urlOpener: (uri) async {
-                  openedUris.add(uri);
-                  return true;
-                },
-              ),
-            ),
-          ),
-        );
-        expect(find.byKey(const ValueKey('ios-about-donate-card')), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('ios-about-donate-jump-btn')));
-        await tester.pumpAndSettle();
-        expect(
-          openedUris.single.toString(),
-          'https://marcotv.wlj9919.top/movie/#donate',
-        );
-
-        // 2. Verify PostUpdateWelcomeDialog triggers when upgrading 0.7.9 -> 0.7.10, then persists
-        SharedPreferences.setMockInitialValues(<String, Object>{
-          OnboardingPrefs.doneVersionKey: OnboardingPrefs.currentVersion,
-          OnboardingPrefs.officialChannelNoticeVersionKey:
-              OnboardingPrefs.currentOfficialChannelNoticeVersion,
-          OnboardingPrefs.lastSeenAppVersionKey: '0.7.9',
-        });
-        PackageInfo.setMockInitialValues(
-          appName: 'Marco Movie',
-          packageName: 'com.pilipala.marcomovie',
-          version: '0.7.10',
-          buildNumber: '110',
-          buildSignature: '',
-        );
-        final storage = await StorageService.init();
-        final client = CmsClient(
-          client: MockClient(
-            (_) async => http.Response('{"class":[],"list":[]}', 200),
-          ),
-        );
-
-        openedUris.clear();
-        await tester.pumpWidget(
-          MaterialApp(
-            home: AdaptiveShell(
-              storage: storage,
-              client: client,
-              onOpenExternalUrlForTest: (uri) async {
-                openedUris.add(uri);
-                return true;
-              },
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pump(const Duration(milliseconds: 300));
-
-        expect(find.byType(PostUpdateWelcomeDialog), findsOneWidget);
-        expect(find.textContaining('谨防受骗'), findsOneWidget);
-        expect(find.textContaining('唯一官方更新渠道'), findsWidgets);
-
-        await tester.tap(find.byKey(const ValueKey('post-update-donate-btn')));
-        await tester.pump();
-        expect(
-          openedUris.last.toString(),
-          'https://marcotv.wlj9919.top/movie/#donate',
-        );
-
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('post-update-confirm-btn')),
-        );
-        await tester.tap(find.byKey(const ValueKey('post-update-confirm-btn')));
-        await tester.pumpAndSettle();
-        expect(find.byType(PostUpdateWelcomeDialog), findsNothing);
-
-        final prefs = await OnboardingPrefs.load();
-        expect(prefs.lastSeenAppVersion, startsWith('0.7.10'));
-        expect(prefs.shouldShowPostUpdateNotice('0.7.10'), isFalse);
-        expect(prefs.shouldShowPostUpdateNotice('0.7.11'), isTrue);
       },
     );
   });

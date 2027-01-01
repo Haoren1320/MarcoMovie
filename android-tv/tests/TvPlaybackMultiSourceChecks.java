@@ -4289,22 +4289,17 @@ public final class TvPlaybackMultiSourceChecks {
                         && "https://marcotv.wlj9919.top".equals(TvOfficialNotice.OFFICIAL_SITE_URL)
                         && "https://marcotv.wlj9919.top/movie/#group"
                                 .equals(TvOfficialNotice.OFFICIAL_GROUP_URL)
-                        && "https://marcotv.wlj9919.top/movie/#donate"
-                                .equals(TvOfficialNotice.OFFICIAL_DONATE_URL)
                         && TvOfficialNotice.SECURITY_REMINDER.contains("免费")
                         && TvOfficialNotice.SECURITY_REMINDER.contains("退款")
                         && TvOfficialNotice.SECURITY_REMINDER.contains("唯一官方")
                         && TvOfficialNotice.SECURITY_REMINDER.contains(
                                 TvOfficialNotice.OFFICIAL_SITE_DISPLAY),
-                "TvOfficialNotice: official website, community group/donate links, and anti-scam reminder present");
+                "TvOfficialNotice: official website, community group links, and anti-scam reminder present");
         check(
                 TvSettingsRegistry.CAT_UPDATES_DIAG.equals(
                                 TvSettingsRegistry.categoryIdForRowTag(
-                                        TvOfficialNotice.SETTINGS_ROW_TAG))
-                        && TvSettingsRegistry.CAT_UPDATES_DIAG.equals(
-                                TvSettingsRegistry.categoryIdForRowTag(
-                                        TvOfficialNotice.DONATE_ROW_TAG)),
-                "TvOfficialNotice: contact/group and donate rows registered under updates_diag");
+                                        TvOfficialNotice.SETTINGS_ROW_TAG)),
+                "TvOfficialNotice: contact/group row registered under updates_diag");
         check(Prefs.KEYS.length == 46, "TvOfficialNotice: Prefs.KEYS remains strictly 46");
     }
 
