@@ -321,7 +321,6 @@ final class TvSettingsRegistry {
                     "settings-logs",
                     "settings-crash-feedback",
                     TvOfficialNotice.SETTINGS_ROW_TAG,
-                    TvOfficialNotice.DONATE_ROW_TAG,
                     "settings-update-full",
                     "settings-replay-onboarding"
                 }) {

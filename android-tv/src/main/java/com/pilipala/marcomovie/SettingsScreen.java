@@ -676,11 +676,6 @@ final class SettingsScreen {
 
     private void tvUpdatesDiagRows() {
         tvUpdateControls();
-        link(
-                "赞助支持",
-                "查看微信及支付宝赞助二维码",
-                TvOfficialNotice.DONATE_ROW_TAG,
-                () -> TvOfficialNotice.openDonatePage(a));
     }
 
     private void tvUpdateControls() {

@@ -382,12 +382,6 @@ final class MobileSettingsIndex {
                 "关于与版本更新",
                 "官方网站与下载",
                 "官网 官方 下载 防伪 唯一 更新 免费 受骗 网址 marcotv.wlj9919.top 安全 病毒");
-        add(
-                SUB_ABOUT,
-                "ms-official-donate",
-                "关于与版本更新",
-                "支持项目捐赠",
-                "捐赠 赞赏 打赏 支持 咖啡 免费 开源 作者 官网 donate sponsor");
         add(SUB_ABOUT, "ms-replay-onboarding", "关于与版本更新", "重新查看新手引导", "新手引导 引导 导览 极光");
         add(SUB_ABOUT, "ms-licenses", "关于与版本更新", "开源许可与版本", "开源 gpl 许可 关于 版本");
     }

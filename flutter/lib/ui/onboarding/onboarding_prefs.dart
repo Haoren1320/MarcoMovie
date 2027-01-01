@@ -83,8 +83,7 @@ class OnboardingPrefs {
   }
 
   /// Returns `true` when [currentVersion] is a valid semantic version (with or
-  /// without `+build`) and the user has not yet seen the post-update safety &
-  /// sponsorship notice for it.
+  /// without `+build`) and the user has not yet seen the post-update safety notice for it.
   ///
   /// Passing [hasExistingUserData] = `true` ensures existing users upgrading
   /// from an older version where `officialChannelNoticeVersion` was never

@@ -3694,19 +3694,6 @@ final class MobileSettingsScreen {
                                 MobileAuthorNotice.openOfficialUrl(
                                         a, MobileAuthorNotice.OFFICIAL_SITE_URL, "Marco 官网")),
                 new LinearLayout.LayoutParams(0, -2, 1f));
-        View g2 = new View(a);
-        r2.addView(g2, new LinearLayout.LayoutParams(a.dp(8), 1));
-        r2.addView(
-                makeContactGridPill(
-                        a,
-                        p,
-                        "ms-official-donate",
-                        MobileIcons.IC_HEART_FILLED,
-                        TINT_ROSE,
-                        "捐赠支持",
-                        "请作者喝咖啡",
-                        () -> MobileAuthorNotice.showDonationSheet(a)),
-                new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(r2, new LinearLayout.LayoutParams(-1, -2));
         return card;
     }

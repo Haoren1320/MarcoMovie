@@ -1373,11 +1373,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   BuildContext? _officialCommunityOriginContext;
   ModalRoute<dynamic>? _officialCommunityOriginRoute;
   int? _officialCommunityOriginTabIndex;
-  bool _openingOfficialDonateLink = false;
-  int _officialDonateActionToken = 0;
-  BuildContext? _officialDonateOriginContext;
-  ModalRoute<dynamic>? _officialDonateOriginRoute;
-  int? _officialDonateOriginTabIndex;
   bool _startupOnboardingChecked = false;
   bool _windowsPostUpdateChecked = false;
   bool get _isWindowsPostUpdateNoticeHost =>
@@ -2279,84 +2274,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
   }
 
-  Future<void> _openOfficialDonateLink({BuildContext? originContext}) async {
-    final targetContext = originContext ?? context;
-    if (_openingOfficialDonateLink &&
-        _officialDonateOriginContext != null &&
-        _officialDonateOriginTabIndex != null &&
-        _isSettingsOriginActive(
-          _officialDonateOriginContext!,
-          _officialDonateOriginRoute,
-          _officialDonateOriginTabIndex!,
-        )) {
-      return;
-    }
-    final token = ++_officialDonateActionToken;
-    final originRoute = ModalRoute.of(targetContext);
-    final originTabIndex = _tabIndex;
-    final startClipboardEpoch = officialExplicitClipboardEpoch;
-    _openingOfficialDonateLink = true;
-    _officialDonateOriginContext = targetContext;
-    _officialDonateOriginRoute = originRoute;
-    _officialDonateOriginTabIndex = originTabIndex;
-    try {
-      final opened = await launchExternalOfficialUrl(
-        OfficialChannelInfo.officialDonateUri,
-        urlOpener: widget.onOpenExternalUrlForTest,
-      );
-      if (opened) {
-        return;
-      }
-      if (token != _officialDonateActionToken ||
-          officialExplicitClipboardEpoch != startClipboardEpoch ||
-          !_isSettingsOriginActive(
-            targetContext,
-            originRoute,
-            originTabIndex,
-          ) ||
-          !targetContext.mounted) {
-        return;
-      }
-      final copied = await copyOfficialChannelText(
-        OfficialChannelInfo.officialDonateUrl,
-      );
-      if (token != _officialDonateActionToken ||
-          officialExplicitClipboardEpoch != startClipboardEpoch ||
-          !_isSettingsOriginActive(
-            targetContext,
-            originRoute,
-            originTabIndex,
-          ) ||
-          !targetContext.mounted) {
-        return;
-      }
-      if (copied) {
-        await showAppleNativeAlert(
-          targetContext,
-          title: '已复制官网捐赠区链接',
-          message: '请在浏览器中打开：${OfficialChannelInfo.officialDonateUrl}',
-          actions: const [
-            AppleNativeAlertAction(id: 'ok', title: '好', isDefault: true),
-          ],
-        );
-        return;
-      }
-      await showOfficialChannelManualCopyDialog(
-        targetContext,
-        title: '无法自动打开或复制链接',
-        message: '请手动选取以下官网捐赠区地址，并在浏览器中打开：',
-        selectableValue: OfficialChannelInfo.officialDonateUrl,
-      );
-    } finally {
-      if (token == _officialDonateActionToken) {
-        _openingOfficialDonateLink = false;
-        _officialDonateOriginContext = null;
-        _officialDonateOriginRoute = null;
-        _officialDonateOriginTabIndex = null;
-      }
-    }
-  }
-
+  
   Future<void> _openOfficialNoticeDialogFromSettings() async {
     if (!mounted || _officialNoticeOpen) return;
     _officialNoticeOpen = true;
@@ -14948,7 +14866,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       SettingsPane(
         'about',
         '关于与更新',
-        '版本与软件更新、支持开发者、新手引导、诊断日志与联系反馈（${OfficialChannelInfo.authorSocialName}）',
+        '版本与软件更新、新手引导、诊断日志与联系反馈（${OfficialChannelInfo.authorSocialName}）',
         CupertinoIcons.info_circle_fill,
         systemGray,
         sectionGroup: 'ia-general',
@@ -14957,10 +14875,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           '检查版本更新',
           '软件更新',
           '打开官方下载站',
-          '捐赠',
-          '赞助',
-          '支持开发者',
-          '打赏',
           '重新查看新手引导',
           '导出诊断日志包',
           '联系反馈作者',
@@ -14995,10 +14909,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             installedVersion: _currentAppVersion,
             embedded: true,
             autoCheck: false,
-          ),
-          const SizedBox(height: 20),
-          IosSupportDeveloperCard(
-            urlOpener: widget.onOpenExternalUrlForTest,
           ),
           const SizedBox(height: 24),
           IosSettingsGroup(

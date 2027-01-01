@@ -524,15 +524,6 @@ final class UpdateScreen {
         heading.setTypeface(null, Typeface.BOLD);
         titleRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView sponsorEntry =
-                TvOfficialNotice.pageAction(
-                        a,
-                        "赞助支持  ›",
-                        "update-donate-link",
-                        () -> TvOfficialNotice.openDonatePage(a));
-        LinearLayout.LayoutParams sponsorSize = new LinearLayout.LayoutParams(-2, -2);
-        sponsorSize.setMarginStart(a.dp(16));
-        titleRow.addView(sponsorEntry, sponsorSize);
         a.body.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(a.body, 16);
 
@@ -855,7 +846,6 @@ final class UpdateScreen {
         bottomStrip.addView(sourceVal, new LinearLayout.LayoutParams(-2, -2));
 
         updateColumn.addView(bottomStrip, new LinearLayout.LayoutParams(-1, -2));
-        // Keep the update actions in order; donation opens only after confirmation.
         primaryBtn.setNextFocusRightId(secondaryActionBtn.getId());
         primaryBtn.setNextFocusDownId(viewAllNotesBtn.getId());
         secondaryActionBtn.setNextFocusLeftId(primaryBtn.getId());
@@ -865,9 +855,6 @@ final class UpdateScreen {
         modeRow.setNextFocusUpId(viewAllNotesBtn.getId());
         modeRow.setNextFocusDownId(installRow.getId());
         installRow.setNextFocusUpId(modeRow.getId());
-        primaryBtn.setNextFocusUpId(sponsorEntry.getId());
-        secondaryActionBtn.setNextFocusUpId(sponsorEntry.getId());
-        sponsorEntry.setNextFocusDownId(primaryBtn.getId());
 
         a.tvInitialFocus = primaryBtn;
         refresh();

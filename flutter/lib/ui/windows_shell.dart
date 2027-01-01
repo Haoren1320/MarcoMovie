@@ -2811,16 +2811,6 @@ extension _WindowsShell on _AdaptiveShellState {
                 onTap: () => _openOfficialCommunityLink(originContext: rowCtx),
               ),
             ),
-            Builder(
-              builder: (rowCtx) => WinSettingsRow(
-                key: const ValueKey('windows-settings-donate-support'),
-                title: '捐赠支持作者',
-                subtitle: 'Marco Movie 永久免费开源无广告，欢迎自愿请作者喝杯咖啡',
-                value: '前往捐赠',
-                icon: CupertinoIcons.heart_fill,
-                onTap: () => _openOfficialDonateLink(originContext: rowCtx),
-              ),
-            ),
             WinSettingsRow(
               key: const ValueKey('windows-settings-official-notice'),
               title: '官方渠道安全声明',

@@ -151,10 +151,8 @@ class _WindowsPostUpdateNoticeDialogState
   String? _statusMessage;
   bool _statusIsError = false;
   bool _confirming = false;
-  bool _openingDonate = false;
   bool _openingWebsite = false;
   bool _copyingSocial = false;
-  int _donateToken = 0;
   int _websiteToken = 0;
   int _socialToken = 0;
 
@@ -283,8 +281,6 @@ class _WindowsPostUpdateNoticeDialogState
     final muted = isDark ? const Color(0xFFA7B4C7) : const Color(0xFF556377);
     final border = isDark ? const Color(0x26FFFFFF) : const Color(0x1A0F172A);
     final accent = isDark ? const Color(0xFF5EA0FF) : const Color(0xFF2563EB);
-    final warmDonateBg =
-        isDark ? const Color(0xFFE07A3F) : const Color(0xFFD96B2B);
 
     final ver = widget.versionLabel.trim();
     final headline = widget.isUpgrade
@@ -594,41 +590,6 @@ class _WindowsPostUpdateNoticeDialogState
                           child: Text(
                             confirmLabel,
                             style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        FilledButton.icon(
-                          key: const ValueKey('windows-post-update-donate-btn'),
-                          onPressed: _openingDonate
-                              ? null
-                              : () => _openExternalWithFallback(
-                                    uri: OfficialChannelInfo.officialDonateUri,
-                                    label: '官网捐赠区',
-                                    isBusy: () => _openingDonate,
-                                    setBusy: (v) => _openingDonate = v,
-                                    nextToken: () => ++_donateToken,
-                                    currentToken: () => _donateToken,
-                                  ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: warmDonateBg,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 12,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(
-                            CupertinoIcons.heart_fill,
-                            size: 15,
-                          ),
-                          label: const Text(
-                            '前往官网捐赠支持',
-                            style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
                             ),
