@@ -1582,6 +1582,35 @@ public final class MarcoMpvMetalView: UIView {
         }
     }
 
+    /// A native-size frame still needs the user's fit/fill transform. Only
+    /// viewport-sized GL frames have already been fitted by libmpv.
+    static func presentationScale(
+        sourceAspect: Float,
+        targetAspect: Float,
+        aspectMode: MarcoVideoAspectMode,
+        sourceSized: Bool
+    ) -> (scaleX: Float, scaleY: Float) {
+        var mode = aspectMode
+        if !sourceSized {
+            let delta = abs(sourceAspect - targetAspect) / max(0.01, targetAspect)
+            if delta <= 0.02 {
+                mode = .stretch
+            } else if mode == .fit {
+                // An old viewport can carry letterboxing while rotating.
+                mode = .fill
+            }
+        }
+        return computeVertexViewportScale(sourceAspect: sourceAspect, targetAspect: targetAspect, aspectMode: mode)
+    }
+
+    private static func isSourceSized(_ buffer: CVPixelBuffer) -> Bool {
+        #if canImport(MarcoNativeBridges)
+        return MMMpvFrameUsesSourceSize(buffer)
+        #else
+        return false
+        #endif
+    }
+
     private func currentPixelDrawableSize() -> CGSize {
         let scale = window?.screen.scale ?? UIScreen.main.scale
         return Self.proportionalPixelDrawableSize(boundsSize: bounds.size, scale: scale)
@@ -1651,10 +1680,8 @@ public final class MarcoMpvMetalView: UIView {
             if bufW >= 64, bufH >= 64 {
                 let bufAspect = bufW / bufH
                 let dstAspect = pixelSize.width / max(1.0, pixelSize.height)
-                // Only re-blit the cached FBO immediately when its aspect closely matches the new
-                // drawable; otherwise wait for `bridge.resizeDrawable` to deliver a fresh FBO so
-                // an already-letterboxed frame is never double-letterboxed into 4-sided black bars.
-                if abs(bufAspect - dstAspect) <= 0.04 {
+                // Native-size frames stay valid across rotations, including while paused.
+                if Self.isSourceSized(buffer) || abs(bufAspect - dstAspect) <= 0.04 {
                     #if canImport(MarcoNativeBridges)
                     enqueueRender(pixelBuffer: buffer, leaseBridge: leasedBridge ?? bridge)
                     #else
@@ -1930,20 +1957,15 @@ public final class MarcoMpvMetalView: UIView {
             let drawableH = max(1.0, Float(drawable.texture.height))
             let sourceAspect = Float(bufWidth) / Float(bufHeight)
             let targetAspect = drawableW / drawableH
-            let aspectDelta = abs(sourceAspect - targetAspect) / max(0.01, targetAspect)
-            if abs(Float(bufWidth) - drawableW) > 4.0 || abs(Float(bufHeight) - drawableH) > 4.0 {
-                needsMainDrawableResync = true
-            }
-            // libmpv already applies `keepaspect` / `panscan` inside its FBO. When buffer & drawable
-            // aspects match (steady state), blit 1:1; when a transient pre-resize FBO arrives in `.fit`,
-            // avoid double-letterboxing it on the orthogonal axis while `resizeDrawable` completes.
-            let effectiveBlitMode: MarcoVideoAspectMode = (aspectDelta <= 0.02)
-                ? .stretch
-                : (currentAspectMode == .fit ? .fill : currentAspectMode)
-            let viewportScale = Self.computeVertexViewportScale(
+            let sourceSized = Self.isSourceSized(pixelBuffer)
+            needsMainDrawableResync = !sourceSized && (
+                abs(Float(bufWidth) - drawableW) > 4.0 || abs(Float(bufHeight) - drawableH) > 4.0
+            )
+            let viewportScale = Self.presentationScale(
                 sourceAspect: sourceAspect,
                 targetAspect: targetAspect,
-                aspectMode: effectiveBlitMode
+                aspectMode: currentAspectMode,
+                sourceSized: sourceSized
             )
             var scale = MarcoMetalViewportScale(
                 scaleX: viewportScale.scaleX,

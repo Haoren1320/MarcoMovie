@@ -2,6 +2,17 @@
 #import "MMMpvNativeBridge.h"
 #import <TargetConditionals.h>
 
+// Keep the sizing decision on each buffer. A cached frame can outlive a
+// decoder reconfiguration, a rotation or a switch to another renderer.
+static const CFStringRef kMMSourceSized = CFSTR("com.pilipala.marcoMovie.mpv.sourceSized");
+
+BOOL MMMpvFrameUsesSourceSize(CVPixelBufferRef pixelBuffer) {
+    if (@available(iOS 15.0, macOS 12.0, tvOS 15.0, *)) {
+        return CVBufferHasAttachment(pixelBuffer, kMMSourceSized);
+    }
+    return CVBufferGetAttachment(pixelBuffer, kMMSourceSized, nullptr) != nullptr;
+}
+
 #if defined(MARCO_HAS_MPV) && MARCO_HAS_MPV && TARGET_OS_IOS
 
 #ifndef GLES_SILENCE_DEPRECATION
@@ -588,8 +599,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
 // Render 4K at source resolution into IOSurface, then let Metal fit it to
 // the display. Normal-sized streams retain the existing viewport scaling.
+- (BOOL)usesSourceSizedGLFrames {
+    return _sourceWidth >= 32 && _sourceHeight >= 32 && std::max(_sourceWidth, _sourceHeight) >= 3840;
+}
+
 - (MMDrawableSize)foregroundFrameSize {
-    if (_sourceWidth >= 32 && _sourceHeight >= 32 && std::max(_sourceWidth, _sourceHeight) >= 3840) {
+    if ([self usesSourceSizedGLFrames]) {
         return MMVideoFrameSize(_sourceWidth, _sourceHeight, true);
     }
     return _viewport;
@@ -862,6 +877,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             [self releaseFramebuffersOnRenderQueue];
             return NO;
         }
+        if ([self usesSourceSizedGLFrames]) {
+            CVBufferSetAttachment(pb, kMMSourceSized, kCFBooleanTrue, kCVAttachmentMode_ShouldNotPropagate);
+        }
         {
             std::lock_guard<std::mutex> guard(_ringSlotMutex);
             _pixelBuffers[i] = pb;
@@ -1042,6 +1060,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             }
             return NO;
         }
+        CVBufferSetAttachment(pb, kMMSourceSized, kCFBooleanTrue, kCVAttachmentMode_ShouldNotPropagate);
         created[i] = pb;
     }
     {

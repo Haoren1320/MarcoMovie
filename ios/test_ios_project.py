@@ -7773,6 +7773,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("!software &&", draw[:draw.index("mpv_render_context_update(")])
         self.assertIn("MMVideoFrameSize(_sourceWidth, _sourceHeight, true)", bridge)
         self.assertIn("MMVideoFrameSize(vw, vh, !target->_softwarePiPActive.load())", bridge)
+        self.assertEqual(bridge.count("CVBufferSetAttachment(pb, kMMSourceSized,"), 2)
+        metal = (IOS_DIR / "Sources/MarcoMovieIOS/Player/MarcoMpvMetalView.swift").read_text(encoding="utf-8")
+        self.assertIn("MMMpvFrameUsesSourceSize(buffer)", metal)
+        self.assertIn("needsMainDrawableResync = !sourceSized", metal)
         for path in ["Features/Detail/SplitMiniPlayerViewController", "Player/CinemaPlayerViewController"]:
             content = (IOS_DIR / f"Sources/MarcoMovieIOS/{path}.swift").read_text(encoding="utf-8")
             self.assertIn('preferences().netdiskQuality != "4k_hdr"', content)

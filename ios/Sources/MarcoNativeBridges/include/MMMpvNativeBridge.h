@@ -5,6 +5,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// The frame has the video aspect, independent of the current Metal viewport.
+FOUNDATION_EXPORT BOOL MMMpvFrameUsesSourceSize(CVPixelBufferRef pixelBuffer);
+
 /// Zero-Flutter hardware-accelerated libmpv bridge producing IOSurface/Metal-compatible
 /// CVPixelBuffer frames for zero-copy CAMetalLayer presentation.
 @interface MMMpvNativeBridge : NSObject

@@ -9339,6 +9339,33 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
     }
 
+    func testMPVSourceSizedFrameFitsWithoutCroppingAcrossRotation() {
+        let wide: Float = 3840.0 / 1608.0
+        let landscape: Float = 16.0 / 9.0
+        let portrait: Float = 9.0 / 16.0
+        for target in [landscape, portrait] {
+            let fit = MarcoMpvMetalView.presentationScale(
+                sourceAspect: wide, targetAspect: target, aspectMode: .fit, sourceSized: true
+            )
+            XCTAssertEqual(fit.scaleX, 1, accuracy: 0.0001)
+            XCTAssertEqual(fit.scaleY, target / wide, accuracy: 0.0001)
+            let fill = MarcoMpvMetalView.presentationScale(
+                sourceAspect: wide, targetAspect: target, aspectMode: .fill, sourceSized: true
+            )
+            XCTAssertGreaterThan(fill.scaleX, 1)
+            XCTAssertEqual(fill.scaleY, 1)
+        }
+        let vertical = MarcoMpvMetalView.presentationScale(
+            sourceAspect: portrait, targetAspect: landscape, aspectMode: .fit, sourceSized: true
+        )
+        XCTAssertEqual(vertical.scaleX, portrait / landscape, accuracy: 0.0001)
+        XCTAssertEqual(vertical.scaleY, 1)
+        let oldViewport = MarcoMpvMetalView.presentationScale(
+            sourceAspect: wide, targetAspect: landscape, aspectMode: .fit, sourceSized: false
+        )
+        XCTAssertGreaterThan(oldViewport.scaleX, 1)
+    }
+
     func testSim27_ResourceMiniCardsWalletStarLiveToggleNetdiskOriginAndVisualSettings() async throws {
         let (_, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()
@@ -9553,6 +9580,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertTrue(nav.topViewController === page)
             if !isPad && !wantLandscape && (1...4).contains(index) {
                 try await captureWindow(window, filename: "\(simEnvironment().prefix)_settings_page_\(index).png", settleSeconds: 0.15)
+            }
+            if page === audioVideo {
+                audioVideo.tableView(audioVideo.tableView, didSelectRowAt: IndexPath(row: 6, section: 0))
+                await settle(seconds: 0.45)
+                let report = try XCTUnwrap(nav.presentedViewController as? UIAlertController
+                    ?? audioVideo.presentedViewController as? UIAlertController)
+                XCTAssertEqual(report.title, "MPV 渲染诊断")
+                XCTAssertTrue(report.message?.contains(MarcoMpvMetalView.renderDiagnostics) == true)
+                XCTAssertTrue(report.actions.contains { $0.title == "复制诊断" })
+                report.dismiss(animated: false)
+                await settle(seconds: 0.1)
             }
             XCTAssertNil(page.tableView.tableHeaderView)
             XCTAssertEqual(page.tableView.style, .insetGrouped)
