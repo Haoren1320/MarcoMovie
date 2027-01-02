@@ -299,6 +299,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         screen = (settings / "UpdateLabViewController.swift").read_text(encoding="utf-8")
         self.assertTrue(screen.splitlines()[1] == "#if MARCO_OTA_TEST")
         self.assertIn("本机模拟全流程", screen)
+        self.assertIn("UpdateLab.simulateBuiltIn", screen)
+        self.assertIn("forOpeningContentTypes: [.data], asCopy: true", screen)
+        self.assertNotIn("showDriveOptions", detail)
+        self.assertNotIn("githubOnly", detail)
+        self.assertNotIn("GitHub", screen)
         replay = (IOS_DIR / "Sources/MarcoIOSCore/Services/UpdateLabReplay.swift").read_text(encoding="utf-8")
         self.assertIn("config.protocolClasses = [ReplayProtocol.self]", replay)
         for forbidden in ("URLProtocol.registerClass", "DevicePasses.shared", "URLSession.shared", "SystemKeychainStore"):
@@ -5125,7 +5130,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for token in (
             "public static func summarizeReleaseNotes(",
             "public static func partialDownloadBytes(",
-            "releases?per_page=30",
+            "let (data, http) = try await probe(req)",
             "bytes=\\(existingBytes)-",
             "willPerformHTTPRedirection",
             "timedOutByWatchdog",
@@ -5472,7 +5477,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         update_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AppUpdateService.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("var mirrorFallback:", update_src)
+        self.assertNotIn("githubReleasesUrl", update_src)
+        self.assertNotIn("releases?per_page", update_src)
+        self.assertNotIn("candidateDownloadUrls", update_src)
+        self.assertIn("AppUpdateService.permitsTransfer(targetUrl)", update_src)
 
         csp_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CspBridge.swift"
@@ -5485,7 +5493,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for token in (
             "testHeroMetadataDisplayPreferencesAndMdblistKeychainIsolation",
             "testTmdbKeylessDetailHtmlParserMdblistJsonAndQrConfigCardGuard",
-            "testAppUpdateServiceStaleMirrorAutoProbesGithubReleasesForNewerVersion",
+            "testAppUpdateServiceUsesOnlyOfficialFeedEvenWhenUpToDate",
         ):
             self.assertIn(token, core_test_src, f"PadAdaptationLineSelectionAndUpdateTests.swift missing {token}")
 

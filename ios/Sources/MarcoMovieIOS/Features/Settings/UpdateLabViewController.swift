@@ -8,7 +8,6 @@ import MarcoIOSCore
 final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumentPickerDelegate {
     private var lab = try? UpdateLab()
     private var task: Task<Void, Never>?
-    private var simulateSelection = false
     private var attempt = UUID()
     private var history = [String]()
     private var outcomes = [UpdateLab.Route:String]()
@@ -18,7 +17,7 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
     private var lastBytes: Int64 = 0
     private var transferText = ""
     private let icons = ["icloud.and.arrow.down", "bolt.fill", "arrow.triangle.branch",
-                         "arrow.down.circle", "arrow.clockwise.circle"]
+                         "arrow.clockwise.circle"]
     private var logged: Bool {
         NetdiskSessionValidator.isUsable(driveKey: "quark", credential: store.storage.netdiskCredential(for: "quark"))
     }
@@ -38,9 +37,9 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
-        case 0: return "使用 0.9.4 正式包，只校验，不安装。模拟不联网、不占名额。下方真实下载才需要对应凭据，分享链接仅在本页有效。"
-        case 2: return "仅「自动降级」会切换来源。夸克转存到 /MarcoMovie更新测试，保留网盘文件。续传测试通过 GitHub 分两段下载。"
-        case 3: return lab?.file
+        case 0: return "内置模拟只使用本机样本。真实下载和手动导入使用 0.9.4 正式包，只校验，不安装。"
+        case 2: return "自动降级从赞助镜像切换到已登录的夸克。夸克转存至 /MarcoMovie更新测试，保留网盘文件。"
+        case 3: return "可选。导入原始测试 ZIP 后，用其中的正式包再跑一遍模拟。\n" + (lab?.file ?? "")
         default: return nil
         }
     }
@@ -56,12 +55,13 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
         cell.accessibilityIdentifier = "marco.lab.\(path.section).\(path.row)"
         let row = path.row
         switch path.section {
-        case 0 where row == 3:
+        case 0 where row == 0:
             cell.imageView?.image = UIImage(systemName: "checkmark.seal")
             cell.textLabel?.text = "本机模拟全流程"
-            cell.detailTextLabel?.text = "选择测试 ZIP，无需扫码、分享链接或赞助密钥"
-            cell.accessoryType = .disclosureIndicator
+            cell.detailTextLabel?.text = "一键运行 5 项测试，无需选文件、登录或联网"
+            cell.accessibilityIdentifier = "marco.lab.builtin"
         case 0:
+            let row = path.row - 1
             cell.imageView?.image = UIImage(systemName: ["qrcode", "link", "key.fill"][row])
             cell.textLabel?.text = ["夸克网盘", "测试包分享链接", "赞助密钥"][row]
             cell.detailTextLabel?.text = [
@@ -80,7 +80,7 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
             cell.detailTextLabel?.text = outcomes[route]
         default:
             cell.imageView?.image = UIImage(systemName: row == 0 ? "doc.zipper" : "trash")
-            cell.textLabel?.text = row == 0 ? "从文件校验测试 ZIP" : "清理测试缓存"
+            cell.textLabel?.text = row == 0 ? "导入 ZIP 运行模拟" : "清理测试缓存"
         }
         if task != nil && path.section != 1 {
             cell.isUserInteractionEnabled = false
@@ -93,33 +93,36 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
         tableView.deselectRow(at: path, animated: true)
         guard task == nil else { return }
         switch (path.section, path.row) {
-        case (0, 0):
+        case (0, 0): start(nil)
+        case (0, 1):
             let service = store.netdiskService
             presentUpdateLogin(.quark, client: .init(
                 start: { try await service.startQrSession(driveKey: $0) },
                 poll: { await service.pollQrSession($0) }
             )) { [weak self] in self?.tableView.reloadData() }
-        case (0, 1): editShare()
-        case (0, 2): sponsorDialog()
+        case (0, 2): editShare()
+        case (0, 3): sponsorDialog()
         case (2, let row):
             let route = UpdateLab.Route.allCases[row]
             if route == .drive && !logged {
                 showMessage(title: "请先登录夸克", message: "轻点「测试准备」里的夸克网盘扫码登录。")
             } else if route == .drive && lab?.hasShare != true {
                 editShare()
-            } else if route == .sponsor && DevicePasses.shared.currentSponsor == nil {
+            } else if (route == .sponsor || route == .resume) && DevicePasses.shared.currentSponsor == nil {
                 sponsorDialog()
-            } else if route == .automatic && DevicePasses.shared.currentSponsor == nil && !(logged && lab?.hasShare == true) {
-                showMessage(title: "请先配置加速线路", message: "先填写赞助密钥，或登录夸克并填写测试包分享链接。")
-            } else if route == .sponsor || (route == .automatic && DevicePasses.shared.currentSponsor != nil) {
+            } else if route == .automatic && (DevicePasses.shared.currentSponsor == nil || !logged || lab?.hasShare != true) {
+                showMessage(title: "请先配置加速线路", message: "请填写赞助密钥，并登录夸克、填写测试包分享链接。")
+            } else if route != .drive {
                 let alert = UIAlertController(title: "连接赞助镜像", message: "将使用本机密钥发起真实请求，可能占用设备名额和下载次数。", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "开始测试", style: .default) { [weak self] _ in self?.start(route) })
                 alert.addAction(UIAlertAction(title: "取消", style: .cancel))
                 present(alert, animated: true)
             } else { start(route) }
-        case (0, 3), (3, 0):
-            simulateSelection = path.section == 0
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip], asCopy: false)
+        case (3, 0):
+            // Some container/file-provider combinations report ZIPs as generic data and
+            // cannot grant in-place file access. Import a copy and validate its contents.
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+            picker.allowsMultipleSelection = false
             picker.delegate = self
             present(picker, animated: true)
         case (3, 1):
@@ -161,16 +164,20 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        if let url = urls.first { start(nil, archive: url, simulate: simulateSelection) }
+        guard let url = urls.first, url.isFileURL else {
+            showMessage(title: "导入失败", message: "未收到本地文件，可直接使用本机模拟全流程。")
+            return
+        }
+        start(nil, archive: url)
     }
 
-    private func start(_ route: UpdateLab.Route?, archive: URL? = nil, simulate: Bool = false) {
+    private func start(_ route: UpdateLab.Route?, archive: URL? = nil) {
         guard task == nil, let lab else { return }
         let id = UUID()
         attempt = id
         let service = store.appUpdateService
         let storage = store.storage
-        let label = simulate ? "本机模拟" : (route?.rawValue ?? "本地解包")
+        let label = route?.rawValue ?? (archive == nil ? "本机模拟" : "导入包模拟")
         titleText = label + " · 进行中"
         resultColor = .label
         history.removeAll()
@@ -188,16 +195,18 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
                         }, progress: { [weak self] sample in
                             Task { @MainActor [weak self] in self?.receive(sample, id: id) }
                         })
-                } else if simulate, let archive {
-                    let offline = try UpdateLab(share: "https://pan.quark.cn/s/offline")
-                    try await offline.simulate(archive: archive) { [weak self] line in
+                } else {
+                    let event: @Sendable (String) -> Void = { [weak self] line in
                         Task { @MainActor [weak self] in self?.append(line, id: id) }
                     }
-                    result = "本机模拟 · 5 项通过"
-                } else if let archive {
-                    try await lab.checkArchive(archive)
-                    result = "本地解包及校验通过"
-                } else { throw URLError(.badURL) }
+                    if let archive {
+                        let offline = try UpdateLab(share: "https://pan.quark.cn/s/offline")
+                        try await offline.simulate(archive: archive, event: event)
+                    } else {
+                        try await UpdateLab.simulateBuiltIn(event: event)
+                    }
+                    result = label + " · 5 项通过"
+                }
                 try Task.checkCancellation()
                 self?.finish(route, text: result, ok: true)
             } catch {
@@ -205,6 +214,7 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
                 if Task.isCancelled { message = "已取消" }
                 else if let error = error as? URLError { message = "网络错误 \(error.errorCode)" }
                 else if case MarcoError.invalidFormat(let reason) = error { message = reason }
+                else if route == nil { message = "请检查文件是否已下载到本机、版本是否匹配，或选用内置模拟。" }
                 else { message = "未完成，请检查上一步响应及账号状态" }
                 self?.finish(route, text: label + " · " + message, ok: false)
             }
@@ -250,7 +260,7 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
         titleText = text
         resultColor = ok ? MarcoColors.success : MarcoColors.destructive
         if let route { outcomes[route] = text }
-        transferText = ok ? "文件大小和 SHA-256 一致 · 已清理本机测试文件" : ""
+        transferText = ok ? (route == nil ? "本机模拟完成 · 未连接真实服务" : "文件大小和 SHA-256 一致 · 已清理本机测试文件") : ""
         tableView.reloadData()
     }
 }

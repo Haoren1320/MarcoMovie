@@ -12,6 +12,8 @@ final class UpdateDriveLoginViewController: UIViewController {
     }
 
     private let provider: NetdiskProvider
+    private let guidance: String
+    private var launchOnReady: Bool
     private let client: Client
     private let save: (String) throws -> Void
     private let onSuccess: () -> Void
@@ -22,9 +24,12 @@ final class UpdateDriveLoginViewController: UIViewController {
     private let openButton = UIButton(type: .system)
     private var session: NetdiskQrSession?
 
-    init(provider: NetdiskProvider, client: Client, save: @escaping (String) throws -> Void,
+    init(provider: NetdiskProvider, client: Client, guidance: String, launchOnReady: Bool,
+         save: @escaping (String) throws -> Void,
          onSuccess: @escaping () -> Void) {
         self.provider = provider
+        self.guidance = guidance
+        self.launchOnReady = launchOnReady
         self.client = client
         self.save = save
         self.onSuccess = onSuccess
@@ -63,14 +68,23 @@ final class UpdateDriveLoginViewController: UIViewController {
         openButton.setTitle("打开" + provider.displayName + "授权", for: .normal)
         openButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         openButton.addTarget(self, action: #selector(openDrive), for: .touchUpInside)
-        let content = UIStackView(arrangedSubviews: [code, hint, openButton])
+        let notice = UILabel()
+        notice.accessibilityIdentifier = "marco.update.login.guidance"
+        notice.font = .preferredFont(forTextStyle: .subheadline)
+        notice.adjustsFontForContentSizeCategory = true
+        notice.textColor = .label
+        notice.numberOfLines = 0
+        notice.textAlignment = .center
+        notice.text = guidance
+        let content = UIStackView(arrangedSubviews: [notice, code, hint, openButton])
+        notice.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         content.axis = .vertical
         content.alignment = .center
         content.spacing = 12
         content.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(content)
         let safe = view.safeAreaLayoutGuide
-        let preferredWidth = code.widthAnchor.constraint(equalToConstant: 224)
+        let preferredWidth = code.widthAnchor.constraint(equalToConstant: 184)
         preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
@@ -133,6 +147,10 @@ final class UpdateDriveLoginViewController: UIViewController {
                 self?.openButton.isHidden = false
                 let prompt = key == "quark" ? "请使用夸克 App 扫码确认登录" : "请使用百度网盘 App 扫码确认登录"
                 self?.hint.text = prompt
+                if self?.launchOnReady == true && UIApplication.shared.applicationState == .active {
+                    self?.launchOnReady = false
+                    self?.openDriveIfAvailable()
+                }
                 for _ in 0..<90 {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                     guard UIApplication.shared.applicationState == .active else { continue }
@@ -170,13 +188,16 @@ final class UpdateDriveLoginViewController: UIViewController {
         }
     }
 
-    @objc private func openDrive() {
+    @objc private func openDrive() { openDriveIfAvailable(manual: true) }
+
+    private func openDriveIfAvailable(manual: Bool = false) {
         guard let session else { return }
         let links = NetdiskService.buildNativeAppDeepLinks(driveKey: provider.rawValue, qrContent: session.qrUrl,
                                                           isTablet: traitCollection.userInterfaceIdiom == .pad)
         let app = UIApplication.shared
         let urls = links.compactMap { URL(string: $0) }
-        guard let url = urls.first(where: { app.canOpenURL($0) }) ?? urls.first else { return }
+        let available = urls.first { app.canOpenURL($0) && ($0.query != nil || manual) }
+        guard let url = available ?? (manual ? urls.first : nil) else { return }
         app.open(url, options: [:]) { [weak self] opened in
             if !opened { self?.hint.text = "无法打开网盘 App，请使用另一台设备扫码。" }
         }

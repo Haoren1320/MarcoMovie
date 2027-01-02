@@ -9,8 +9,7 @@ public struct UpdateLab: Sendable {
         case drive = "夸克转存与下载"
         case sponsor = "赞助镜像直连"
         case automatic = "自动降级"
-        case github = "GitHub 下载"
-        case resume = "断点续传"
+        case resume = "赞助镜像断点续传"
     }
     public let release: AppUpdateRelease
     public var file: String { release.channels?.file ?? "" }
@@ -27,20 +26,18 @@ public struct UpdateLab: Sendable {
         let row = ["provider":"quark", "shareUrl":link, "passcode":pin, "archive":"zip", "entry":name]
         let manifest: [String:Any] = [
             "platform":"ios", "versionName":version, "size":compat ? 70_962_087 : 68_403_460,
-            "sha256":digest, "url":"https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v\(version)/\(name)",
+            "sha256":digest,
             "sponsorUrl":"https://marcotv.wlj9919.top/movie/api/ota-download",
             "panShares":link.isEmpty ? [] : [row]
         ]
         release = try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: manifest),
                                                         preferIos14: compat)
-        guard release.channels?.offersSponsor == true, release.channels?.githubUrl != nil,
+        guard release.channels?.offersSponsor == true,
               link.isEmpty || hasShare else { throw MarcoError.invalidFormat("请填写夸克分享链接") }
     }
 
-    // Allows small deterministic fixtures in the Swift package tests only.
-    #if SWIFT_PACKAGE && DEBUG
+    // Only compiled into the OTA lab and the Swift package test build.
     init(fixture: AppUpdateRelease) { release = fixture }
-    #endif
 
     public static var directory: URL {
         let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -68,7 +65,7 @@ public struct UpdateLab: Sendable {
                     passes: DevicePasses = .shared,
                     event: @escaping @Sendable (String) -> Void,
                     progress: @escaping @Sendable (UpdateDownloadProgress) -> Void) async throws -> String {
-        guard let package = release.channels, let github = package.githubUrl else {
+        guard let package = release.channels else {
             throw MarcoError.invalidFormat("测试包配置错误")
         }
         var selected = release
@@ -79,15 +76,14 @@ public struct UpdateLab: Sendable {
                 throw MarcoError.invalidFormat("需要夸克登录和分享链接")
             }
             selected.channels = drive
-        case .sponsor:
+        case .sponsor, .resume:
             guard passes.currentSponsor != nil else { throw MarcoError.invalidFormat("需要有效赞助密钥") }
             selected.channels = UpdateChannels(size: package.size, file: file, sponsorUrl: package.sponsorUrl,
-                                               githubUrl: nil, panShares: [])
+                                               panShares: [])
         case .automatic:
-            guard passes.currentSponsor != nil || (logged && hasShare) else {
-                throw MarcoError.invalidFormat("至少准备一条加速线路才能测试降级")
+            guard passes.currentSponsor != nil, logged, hasShare else {
+                throw MarcoError.invalidFormat("请准备有效的赞助密钥、夸克登录和分享链接")
             }
-        case .github, .resume: break
         }
         // Every run starts empty, including fallbacks. Never use Documents/Updates or return
         // this file to the install / signing actions.
@@ -98,13 +94,14 @@ public struct UpdateLab: Sendable {
         if route == .resume {
             let length = min(1_048_576, package.size / 2)
             guard length > 0 else { throw MarcoError.invalidFormat("测试包过小") }
-            event("GitHub · 读取第一段 \(length) 字节")
-            var request = URLRequest(url: github, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+            guard let sponsor = package.sponsorUrl else { throw MarcoError.invalidFormat("缺少赞助镜像地址") }
+            event("赞助镜像 · 读取第一段 \(length) 字节")
+            var request = URLRequest(url: sponsor, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+            request.allHTTPHeaderFields = try passes.sponsorHeaders()
             request.httpShouldHandleCookies = false
             request.setValue("bytes=0-\(length - 1)", forHTTPHeaderField: "Range")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-            let (prefix, response) = try await service.session.marcoData(for: request)
-            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            let (prefix, http) = try await service.probe(request)
             event("第一段 HTTP \(http.statusCode)")
             guard http.statusCode == 206, Int64(prefix.count) == length,
                   http.value(forHTTPHeaderField: "Content-Range") == "bytes 0-\(length-1)/\(package.size)" else {
@@ -115,7 +112,7 @@ public struct UpdateLab: Sendable {
         }
 
         let output = try await service.downloadRouted(selected, to: folder, storage: storage, passes: passes,
-            githubOnly: route == .github || route == .resume, strict: route == .drive || route == .sponsor,
+            strict: route != .automatic,
             onResponse: { code, offset in
                 trace.response(code, offset)
                 event(offset > 0 ? "HTTP \(code) · 请求偏移 \(offset) 字节" : "HTTP \(code)")
@@ -140,7 +137,7 @@ public struct UpdateLab: Sendable {
         func stage(_ name: String) {
             lock.lock(); defer { lock.unlock() }
             if name.contains("解包") { return }
-            sources.append(name.contains("GitHub") ? "GitHub" : (name.contains("夸克") ? "夸克" : "赞助镜像"))
+            sources.append(name.contains("夸克") ? "夸克" : "赞助镜像")
             received = false
         }
         func response(_ code: Int, _ offset: Int64) {

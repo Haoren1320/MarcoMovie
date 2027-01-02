@@ -197,24 +197,43 @@ final class SponsorAndPanOtaTests: XCTestCase {
             "panShares":rows]
         return try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: feed), preferIos14: compat)
     }
-    func testGithubOnlyHasNoSecretsAndChecksDeclaredSize() async throws {
-        let payload = ipa
-        OTATransport.reply = { request in
-            XCTAssertEqual(request.url?.host, "github.com")
-            for key in ["Authorization", "X-Device-Hash", "Cookie"] {
-                XCTAssertNil(request.value(forHTTPHeaderField: key))
-            }
-            return (200, [:], payload)
-        }
+    func testExternalReleaseCannotDownloadOrRedirectAndMetadataOnlyDoesNotFallback() async throws {
         let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
-        let path = try await service.downloadUpdate(release(true), to: dir, storage: store, passes: passes(), githubOnly: true)
-        XCTAssertEqual(try Data(contentsOf: path), payload)
-        let url = try XCTUnwrap(release().channels?.githubUrl?.absoluteString)
-        let asset: [String:Any] = ["name":file, "browser_download_url":url, "digest":"sha256:"+sha, "size":payload.count]
-        let item: [String:Any] = ["tag_name":"ios-v1.2.3", "assets":[asset]]
-        let releases = try JSONSerialization.data(withJSONObject: [item])
-        let direct = try AppUpdateService.parseGithubReleasesJson(releases, preferIos14: false)
-        XCTAssertEqual(direct.channels?.size, Int64(payload.count))
+        let blocked = try XCTUnwrap(URL(string: "https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v1.2.3/" + file))
+        XCTAssertFalse(AppUpdateService.isTrustedAssetUrl(blocked))
+        XCTAssertThrowsError(try AppUpdateService.trollStoreInstallUrl(for: blocked))
+        for host in ["github.com", "api.github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com."] {
+            let target = try XCTUnwrap(URL(string: "https://" + host + "/" + file))
+            XCTAssertFalse(AppUpdateService.permitsTransfer(target))
+        }
+        OTATransport.reply = { _ in XCTFail("No route should trigger a request"); throw URLError(.badURL) }
+        let data = try JSONSerialization.data(withJSONObject: ["versionName":"1.2.3","url":blocked.absoluteString,
+            "size":ipa.count, "sha256":sha, "githubUrl":blocked.absoluteString] as [String:Any])
+        let legacy = try AppUpdateService.parseReleaseJson(data, preferIos14: false)
+        XCTAssertTrue(legacy.downloadUrl.isEmpty)
+        XCTAssertFalse(try XCTUnwrap(legacy.channels).hasDownloadSource)
+        for candidate in [legacy, AppUpdateRelease(version: "1.2.3", downloadUrl: blocked.absoluteString, sha256: sha)] {
+            do {
+                _ = try await service.downloadUpdate(candidate, to: dir, storage: store, passes: passes())
+                XCTFail("Metadata must not become a third source")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("尚未提供")) }
+        }
+        XCTAssertThrowsError(try AppUpdateService.parseReleaseJson(Data("[]".utf8)))
+    }
+
+    func testFeedFailureDoesNotContactAnyOtherSource() async throws {
+        let calls = expectation(description: "one official feed request")
+        calls.assertForOverFulfill = true
+        OTATransport.reply = { request in
+            XCTAssertEqual(request.url?.absoluteString, AppUpdateService.defaultManifestUrl)
+            calls.fulfill()
+            return (503, [:], Data())
+        }
+        do {
+            _ = try await service.checkForUpdate(currentVersion: "0.9.4", preferIos14: false)
+            XCTFail("Failed feed did not propagate the error")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("503")) }
+        await fulfillment(of: [calls], timeout: 2)
     }
 
     func testDeviceLimitQuarkOfflineThenBaiduWhenAdvertised() async throws {
@@ -271,7 +290,7 @@ final class SponsorAndPanOtaTests: XCTestCase {
         for provider in dual.providers {
             let selected = try XCTUnwrap(dual.selectingDrive(provider))
             XCTAssertNil(selected.sponsorUrl)
-            XCTAssertEqual(selected.githubUrl, dual.githubUrl)
+            XCTAssertTrue(selected.hasDownloadSource)
             XCTAssertEqual(selected.panShares.map(\.provider), [provider])
             XCTAssertEqual(selected.panShares.first?.entry, dual.file)
             XCTAssertTrue(selected.needsGuide(loggedIn: [], hasSponsor: true))
@@ -372,6 +391,18 @@ final class SponsorAndPanOtaTests: XCTestCase {
     }
 
     #if SWIFT_PACKAGE && DEBUG
+    func testLabOneTapReplayDoesNotNeedAnImportedFile() async throws {
+        for compat in [false, true] {
+            let steps = expectation(description: "built-in archive and five scenarios")
+            steps.expectedFulfillmentCount = 6
+            try await UpdateLab.simulateBuiltIn(compat: compat) { line in
+                XCTAssertFalse(line.contains("GitHub"))
+                steps.fulfill()
+            }
+            await fulfillment(of: [steps], timeout: 2)
+        }
+    }
+
     func testLabOfflineReplayUsesLocalZipAndIsolatedSessions() async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let local = dir.appendingPathComponent("sample.zip")
@@ -399,7 +430,7 @@ final class SponsorAndPanOtaTests: XCTestCase {
             XCTAssertEqual(lab.release.sha256.count, 64)
             XCTAssertTrue(lab.hasShare)
             XCTAssertEqual(lab.release.channels?.sponsorUrl?.host, "marcotv.wlj9919.top")
-            XCTAssertEqual(lab.release.channels?.githubUrl?.host, "github.com")
+            XCTAssertTrue(lab.release.downloadUrl.isEmpty)
         }
         XCTAssertFalse(try UpdateLab().hasShare)
         for bad in ["https://pan.baidu.com/s/fixture", "http://pan.quark.cn/s/fixture", "https://pan.quark.cn:80/s/fixture"] {
@@ -420,16 +451,19 @@ final class SponsorAndPanOtaTests: XCTestCase {
             _ = try await lab.run(.sponsor, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
             XCTFail("Strict direct test must stop after rejection")
         } catch { XCTAssertTrue(error.localizedDescription.contains("403")) }
-        OTATransport.reply = { [ipa] req in
+        let fallback = expectation(description: "only the authorized drive is attempted")
+        OTATransport.reply = { req in
             if req.url?.host == "marcotv.wlj9919.top" { return (403, [:], Data()) }
             XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
-            if req.url?.host == "drive-pc.quark.cn" { return (403, [:], Data()) }
-            XCTAssertEqual(req.url?.host, "github.com")
-            XCTAssertNil(req.value(forHTTPHeaderField: "Cookie"))
-            return (200, [:], ipa)
+            XCTAssertEqual(req.url?.host, "drive-pc.quark.cn")
+            fallback.fulfill()
+            return (403, [:], Data())
         }
-        let result = try await lab.run(.automatic, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
-        XCTAssertTrue(result.contains("赞助镜像 → 夸克 → GitHub"), result)
+        do {
+            _ = try await lab.run(.automatic, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+            XCTFail("Both channels were rejected")
+        } catch { XCTAssertFalse(error is CancellationError) }
+        await fulfillment(of: [fallback], timeout: 2)
         OTATransport.reply = { [ipa] req in
             XCTAssertEqual(req.url?.host, "marcotv.wlj9919.top")
             return (200, [:], ipa)
@@ -480,15 +514,16 @@ final class SponsorAndPanOtaTests: XCTestCase {
         }
     }
 
-    func testLabGithubRealRangeRequiredAndNoCacheReuse() async throws {
+    func testLabSponsorRealRangeRequiredAndNoCacheReuse() async throws {
         let lab = UpdateLab(fixture: try release())
         let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
         let pass = try passes()
         let split = ipa.count / 2
         for ignore in [false, true] {
             OTATransport.reply = { [ipa] request in
-                XCTAssertEqual(request.url?.host, "github.com")
-                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertEqual(request.url?.host, "marcotv.wlj9919.top")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer MMSPON1.") == true)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Device-Hash")?.count, 64)
                 let range = request.value(forHTTPHeaderField: "Range")
                 if range == "bytes=0-\(split-1)" {
                     return (206, ["Content-Range":"bytes 0-\(split-1)/\(ipa.count)"], Data(ipa.prefix(split)))
@@ -514,7 +549,7 @@ final class SponsorAndPanOtaTests: XCTestCase {
             return (200,[:],ipa)
         }
         for _ in 0..<2 {
-            _ = try await lab.run(.github, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+            _ = try await lab.run(.sponsor, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
         }
         await fulfillment(of: [calls], timeout: 2)
     }

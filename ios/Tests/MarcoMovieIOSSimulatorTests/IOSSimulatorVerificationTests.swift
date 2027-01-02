@@ -11292,10 +11292,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let dummy = try XCTUnwrap(URL(string: "demo://fixture/" + file))
         var release = AppUpdateRelease(version: "1.2.3",
             releaseNotes: "- 调整软件更新页面布局\n- 优化网盘登录和断点续传", downloadUrl: dummy.absoluteString)
-        release.channels = UpdateChannels(size: 100, file: file, sponsorUrl: nil, githubUrl: nil,
+        release.channels = UpdateChannels(size: 100, file: file, sponsorUrl: nil,
             panShares: [.init(provider: "quark", shareUrl: dummy, passcode: "", entry: file)])
         update.loadViewIfNeeded()
         update.injectFetchedReleaseForTesting(release)
+        var downloads = [String]()
+        update.onDriveDownloadForTesting = { downloads.append($0) }
         let credential = "__pus=fixture_session_01234567890123"
         update.updateLoginClient = .init(start: { key in
             XCTAssertEqual(key, "quark")
@@ -11346,6 +11348,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let sheet = try XCTUnwrap(nav.presentedViewController as? UINavigationController)
         let login = try XCTUnwrap(sheet.topViewController as? UpdateDriveLoginViewController)
         XCTAssertEqual(login.view.accessibilityIdentifier, "marco.update.login.quark")
+        let notice = try XCTUnwrap(findView(accessibilityIdentifier: "marco.update.login.guidance", in: login.view) as? UILabel)
+        XCTAssertTrue(notice.text?.contains("夸克网盘") == true)
+        XCTAssertTrue(notice.text?.contains("覆盖安装") == true)
         XCTAssertEqual(login.traitCollection.userInterfaceStyle, update.traitCollection.userInterfaceStyle)
         XCTAssertEqual(sheet.traitCollection.userInterfaceStyle, update.traitCollection.userInterfaceStyle)
         XCTAssertEqual(sheet.viewControllers.count, 1)
@@ -11357,13 +11362,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         let confirmed = try control("marco.update.drive")
         XCTAssertEqual(confirmed.accessibilityValue, "夸克已登录")
+        XCTAssertEqual(downloads, ["quark"])
         confirmed.sendActions(for: .touchUpInside)
-        try await waitUntil { nav.presentedViewController is UIAlertController && nav.presentedViewController?.isBeingPresented == false }
-        let menu = try XCTUnwrap(nav.presentedViewController as? UIAlertController)
-        XCTAssertTrue(menu.actions.contains { $0.title == "使用夸克下载到本机" })
-        XCTAssertFalse(menu.actions.contains { $0.title?.contains("百度") == true })
-        menu.dismiss(animated: false)
         await settle(seconds: 0.25)
+        XCTAssertNil(nav.presentedViewController)
+        XCTAssertEqual(downloads, ["quark", "quark"])
+        update.injectFetchedReleaseForTesting(AppUpdateRelease(version: "1.2.3"))
+        try control("marco.update.drive").sendActions(for: .touchUpInside)
+        await settle(seconds: 0.15)
+        XCTAssertNil(nav.presentedViewController)
+        XCTAssertEqual(downloads.count, 2)
+        update.injectFetchedReleaseForTesting(release)
         let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
         try Data("installer UI fixture".utf8).write(to: local)
         defer { try? FileManager.default.removeItem(at: local) }
@@ -11380,11 +11389,24 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         update.tableView(update.tableView, didSelectRowAt: entry)
         try await waitUntil { nav.topViewController is UpdateLabViewController && nav.transitionCoordinator == nil }
         let lab = try XCTUnwrap(nav.topViewController as? UpdateLabViewController)
-        XCTAssertEqual(lab.tableView.numberOfRows(inSection: 2), 5)
-        let replay = lab.tableView(lab.tableView, cellForRowAt: IndexPath(row: 3, section: 0))
+        XCTAssertEqual(lab.tableView.numberOfRows(inSection: 2), 4)
+        let replay = lab.tableView(lab.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
         XCTAssertEqual(replay.textLabel?.text, "本机模拟全流程")
         try await captureWindow(window, filename: "\(prefix)_ota_lab.png", settleSeconds: 0.15)
-        lab.tableView(lab.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        lab.tableView(lab.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertNil(lab.presentedViewController)
+        let result = IndexPath(row: 0, section: 1)
+        try await waitUntil {
+            lab.tableView(lab.tableView, cellForRowAt: result).textLabel?.text == "本机模拟 · 5 项通过"
+        }
+        XCTAssertNil(lab.presentedViewController)
+        lab.tableView.scrollToRow(at: result, at: .middle, animated: false)
+        try await captureWindow(window, filename: "\(prefix)_ota_replay.png", settleSeconds: 0.2)
+        let details = lab.tableView(lab.tableView, cellForRowAt: result).detailTextLabel?.text ?? ""
+        XCTAssertTrue(details.contains("夸克坏包被拦截"))
+        XCTAssertTrue(details.contains("赞助镜像续传"))
+        XCTAssertFalse(details.contains("GitHub"))
+        lab.tableView(lab.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
         try await waitUntil { lab.presentedViewController is UIAlertController && lab.presentedViewController?.isBeingPresented == false }
         let shareSheet = try XCTUnwrap(lab.presentedViewController as? UIAlertController)
         XCTAssertEqual(shareSheet.textFields?.count, 2)

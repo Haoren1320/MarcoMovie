@@ -4,6 +4,29 @@ import CryptoKit
 import Foundation
 
 extension UpdateLab {
+    /// No external picker, file provider, account, or installable app is required for this run.
+    public static func simulateBuiltIn(compat: Bool = AppUpdateService.prefersIos14CompatPackage(),
+                                       event: @escaping @Sendable (String) -> Void) async throws {
+        let lab = try UpdateLab(share: "https://pan.quark.cn/s/offline", compat: compat)
+        guard let channels = lab.release.channels else { throw URLError(.badURL) }
+        let filename = lab.file
+        var payload = Data()
+        for block in 0..<33 {
+            try Task.checkCancellation()
+            payload.append(Data(repeating: UInt8(block), count: 65_536))
+        }
+        var fixture = lab.release
+        fixture.sha256 = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        fixture.channels = UpdateChannels(size: Int64(payload.count), file: filename,
+                                           sponsorUrl: channels.sponsorUrl, panShares: channels.panShares)
+        let zip = MarcoZipArchiveReader.makeStoredZip(entries: [filename: payload])
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let archive = directory.appendingPathComponent(UUID().uuidString + ".zip")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try zip.write(to: archive, options: .atomic)
+        try await UpdateLab(fixture: fixture).simulate(archive: archive, event: event)
+    }
+
     /// Use a private session at the transport boundary. Parsing, transfer, routing, file I/O,
     /// signature validation and package verification all run through the real client.
     public func simulate(archive: URL, event: @escaping @Sendable (String) -> Void) async throws {
@@ -40,15 +63,20 @@ extension UpdateLab {
             (.sponsor, "赞助直连 200", ["direct"]),
             (.drive, "夸克转存、下载和解包", ["save", "zip"]),
             (.automatic, "直连 403 → 夸克", ["403", "save", "zip"]),
-            (.automatic, "直连 403 → 夸克坏包 → GitHub", ["403", "save", "bad", "github"]),
-            (.resume, "GitHub 分段续传 206 + 206", ["prefix", "resume"])
+            (.automatic, "夸克坏包被拦截，停止下载", ["403", "save", "bad"]),
+            (.resume, "赞助镜像续传 206 + 206", ["prefix", "resume"])
         ]
         for (route, label, expected) in cases {
             try Task.checkCancellation()
-            let fixture = ReplayFixture(ipa: ipa, archive: archive, direct: route == .sponsor, corrupt: expected.contains("bad"))
+            let fixture = ReplayFixture(ipa: ipa, archive: archive, direct: route == .sponsor || route == .resume, corrupt: expected.contains("bad"))
             try ReplayProtocol.slot.mount(fixture)
             defer { ReplayProtocol.slot.unmount() }
-            _ = try await run(route, service: service, storage: local, passes: passes, event: { _ in }, progress: { _ in })
+            do {
+                _ = try await run(route, service: service, storage: local, passes: passes, event: { _ in }, progress: { _ in })
+                if expected.contains("bad") { throw MarcoError.networkFailure("错误接受了损坏的更新包") }
+            } catch MarcoError.invalidFormat(let reason) where expected.contains("bad") && reason.contains("SHA-256") {
+                // The synthetic corrupt response must fail verification with no further requests.
+            }
             guard fixture.matches(expected) else { throw MarcoError.invalidFormat(label + " · 模拟路径不符") }
             event("✓ " + label)
         }
@@ -126,16 +154,10 @@ private final class ReplayFixture {
         if url.host == "marcotv.wlj9919.top" {
             guard auth?.hasPrefix("Bearer MMSPON1.") == true, device?.count == 64, cookie == nil else { throw unexpected }
             if !direct { steps.append("403"); return (403, [:], Data()) }
-            steps.append("direct")
-            return (200, [:], try Data(contentsOf: ipa, options: .alwaysMapped))
-        }
-        guard auth == nil, device == nil else { throw unexpected }
-        if url.host == "github.com" {
-            guard cookie == nil else { throw unexpected }
             let bytes = try Data(contentsOf: ipa, options: .alwaysMapped)
             let n = min(1_048_576, bytes.count / 2)
             guard let range = request.value(forHTTPHeaderField: "Range") else {
-                steps.append("github")
+                steps.append("direct")
                 return (200, [:], bytes)
             }
             if range == "bytes=0-\(n - 1)" {
@@ -146,7 +168,7 @@ private final class ReplayFixture {
             steps.append("resume")
             return (206, ["Content-Range":"bytes \(n)-\(bytes.count - 1)/\(bytes.count)"], bytes.dropFirst(n))
         }
-        guard url.host == "drive-pc.quark.cn" else { throw unexpected }
+        guard url.host == "drive-pc.quark.cn", auth == nil, device == nil else { throw unexpected }
         let body: Any
         switch url.lastPathComponent {
         case "token": body = ["stoken":"offline"]

@@ -11,19 +11,18 @@ public struct UpdateChannels: Codable, Hashable, Sendable {
     public let size: Int64
     let file: String
     let sponsorUrl: URL?
-    let githubUrl: URL?
     let panShares: [Share]
 
     public var offersSponsor: Bool { sponsorUrl != nil }
+    public var hasDownloadSource: Bool { offersSponsor || !panShares.isEmpty }
     public var providers: [String] {
         panShares.contains { $0.provider == "baidu" } ? ["quark", "baidu"] : ["quark"]
     }
     public var title: String { providers.count > 1 ? "夸克 / 百度网盘极速更新" : "夸克网盘极速更新" }
-    /// Explicit drive selection keeps only that package's share plus the verified GitHub fallback.
-    /// The ordinary install buttons retain the original sponsor-first route.
+    /// An explicit drive choice cannot silently switch to a different source.
     public func selectingDrive(_ key: String) -> Self? {
         guard providers.contains(key), let share = panShares.first(where: { $0.provider == key && $0.entry == file }) else { return nil }
-        return Self(size: size, file: file, sponsorUrl: nil, githubUrl: githubUrl, panShares: [share])
+        return Self(size: size, file: file, sponsorUrl: nil, panShares: [share])
     }
 
     public func needsGuide(loggedIn: Set<String>, hasSponsor: Bool) -> Bool {
@@ -57,12 +56,6 @@ public struct UpdateChannels: Codable, Hashable, Sendable {
                                 URLQueryItem(name: "file", value: file)]
             sponsor = parts.url
         }
-        let gh = [package["githubUrl"] as? String, url, root["githubUrl"] as? String,
-                  "https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v\(version)/\(file)"]
-            .compactMap { $0.flatMap { URL(string: $0) } }.first {
-                $0.host?.lowercased() == "github.com" && $0.lastPathComponent == file &&
-                AppUpdateService.isTrustedAssetUrl($0)
-            }
         let rows = (package["panShares"] ?? root["panShares"]) as? [[String:Any]] ?? []
         var shares = [Share]()
         for key in ["quark","baidu"] {
@@ -80,7 +73,7 @@ public struct UpdateChannels: Codable, Hashable, Sendable {
                 break
             }
         }
-        return Self(size: size, file: file, sponsorUrl: sponsor, githubUrl: gh, panShares: shares)
+        return Self(size: size, file: file, sponsorUrl: sponsor, panShares: shares)
     }
 }
 
