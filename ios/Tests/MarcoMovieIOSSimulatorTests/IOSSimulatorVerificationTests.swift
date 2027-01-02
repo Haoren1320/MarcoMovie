@@ -2689,6 +2689,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         detailVC.view.setNeedsLayout()
         detailVC.view.layoutIfNeeded()
 
+        let detailPrimaryCTA = try XCTUnwrap(findView(accessibilityIdentifier: "marco.detail.stage1.play_button", in: detailVC.view) as? UIButton)
+        XCTAssertTrue(detailPrimaryCTA.isEnabled)
+        if #available(iOS 15.0, *) {
+            XCTAssertEqual(detailPrimaryCTA.configuration?.baseBackgroundColor, MarcoColors.playbackActionFill)
+            XCTAssertEqual(detailPrimaryCTA.configuration?.baseForegroundColor, UIColor.white)
+        }
         let primaryPlayTitle = detailVC.primaryPlayButtonTitleForTesting
         XCTAssertTrue(
             primaryPlayTitle == "播放" || primaryPlayTitle == "继续播放",
@@ -10436,7 +10442,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
         }
 
-        let (_, isPad, wantLandscape) = simEnvironment()
+        let (prefix, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()
         let window = activeSimulatorWindow(in: scene)
 
@@ -10452,10 +10458,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         AppStateStore.shared.isSimulatorDemoMode = true
 
+        var netdiskVideo = SimulatorDemoFixtures.featuredVideo
+        for index in netdiskVideo.lines.indices {
+            netdiskVideo.lines[index].name = "夸克极速 \(index + 1)"
+        }
         let splitVC = SplitMiniPlayerViewController(
             store: AppStateStore.shared,
             site: SimulatorDemoFixtures.demoSite,
-            video: SimulatorDemoFixtures.featuredVideo
+            video: netdiskVideo
         )
         let nav = UINavigationController(rootViewController: splitVC)
         _ = await mountInWindow(
@@ -10546,6 +10556,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let sortFrameDesc = sortBtn.convert(sortBtn.bounds, to: splitVC.view)
         let dlFrameDesc = dlBtn.convert(dlBtn.bounds, to: splitVC.view)
         XCTAssertGreaterThanOrEqual(dlFrameDesc.minX, sortFrameDesc.maxX + 4.0)
+        splitVC.simulateMiniPlaybackExhaustedFailureForTesting(reason: "夸克网盘授权已过期，请重新登录")
+        XCTAssertFalse(splitVC.playbackErrorLoginNetdiskButtonForTesting.isHidden)
+        splitVC.simulateMiniPlaybackExhaustedFailureForTesting(reason: "MPV 视频输出初始化失败，请重试或切换到其他线路")
+        XCTAssertTrue(splitVC.isShowingPlaybackErrorOverlayForTesting)
+        XCTAssertTrue(splitVC.playbackErrorLoginNetdiskButtonForTesting.isHidden)
+        XCTAssertFalse(splitVC.playbackErrorMessageForTesting.contains("已切换"))
+        let retry = try XCTUnwrap(findView(accessibilityIdentifier: "marco.stage2.play_toggle", in: splitVC.view) as? UIButton)
+        XCTAssertEqual(retry.accessibilityLabel, "重试播放")
+        XCTAssertEqual(retry.backgroundColor, MarcoColors.playbackActionFill)
+        try await captureWindow(window, filename: "\(prefix)_renderer_recovery.png", settleSeconds: 0.12)
     }
 
     // MARK: - Sim Test 33: Adversarial Player Touch Responsiveness, Adjust-Panel Races & Orphaned Modal Safe Back Dismissal

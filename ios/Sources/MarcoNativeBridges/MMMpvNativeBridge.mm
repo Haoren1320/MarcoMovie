@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <clocale>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -335,13 +336,15 @@ static MMTargetPtsPacingDecision MMResolveTargetPtsPacing(
     return { false, advanced, frameTargetTimeUs };
 }
 
-static const int kMpvSwPiPSlots = 3;
+// The foreground path may simultaneously retain the latest image, a pending
+// frame and up to three in-flight Metal draws. Keep a free writer slot.
+static const int kMpvSwPiPSlots = kMpvRingSlots;
 
-static MMDrawableSize MMComputeSoftwarePiPSize(int videoW, int videoH) {
+static MMDrawableSize MMComputeSoftwarePiPSize(int videoW, int videoH, bool inlineVideo = false) {
     double srcW = (videoW >= 32) ? static_cast<double>(videoW) : 1280.0;
     double srcH = (videoH >= 32) ? static_cast<double>(videoH) : 720.0;
-    const double maxW = 854.0;
-    const double maxH = 480.0;
+    const double maxW = inlineVideo ? 1280.0 : 854.0;
+    const double maxH = inlineVideo ? 720.0 : 480.0;
     double scale = std::fmin(maxW / srcW, maxH / srcH);
     if (scale > 1.0) {
         scale = 1.0;
@@ -375,6 +378,10 @@ static MMDrawableSize MMComputeSoftwarePiPSize(int videoW, int videoH) {
     int _swDesiredWidth;
     int _swDesiredHeight;
     BOOL _swPrefersBgraFormat;
+    // Separate from PiP, which suppresses inline Metal output.
+    std::atomic<bool> _usesSoftwareRenderer;
+    int _swVideoWidth;
+    int _swVideoHeight;
     NSString *_savedPrePiPVid;
     NSString *_savedPrePiPHwdec;
     NSString *_savedPrePiPToneMapping;
@@ -505,6 +512,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _destroyed.store(false);
         _renderingPaused.store(false);
         _softwarePiPActive.store(false);
+        _usesSoftwareRenderer.store(false);
         _glContextAccessAllowed.store(true);
         _renderPending.store(false);
         _halfFloatFboActive.store(false);
@@ -559,7 +567,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     [self destroy];
 }
 
-- (BOOL)setupGLAndMpv {
+- (BOOL)prepareOpenGLSurface {
     if (![EAGLContext class] || glGenFramebuffers == NULL) {
         return NO;
     }
@@ -590,12 +598,42 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         glOk = [self rebuildFramebuffersOnRenderQueueWidth:self->_desiredWidth height:self->_desiredHeight];
         [EAGLContext setCurrentContext:nil];
     });
-    if (!glOk) {
-        return NO;
-    }
+    return glOk;
+}
 
-    _mpv = mpv_create();
+// Called with video stopped, before attaching the update callback.
+- (int)createInlineSoftwareContextOnRenderQueue {
+    _halfFloatFboActive.store(false);
+    _glContextAccessAllowed.store(false);
+    _usesSoftwareRenderer.store(true);
+    _swVideoWidth = _swDesiredWidth = 1280;
+    _swVideoHeight = _swDesiredHeight = 720;
+    mpv_render_param params[] = {
+        { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW },
+        { MPV_RENDER_PARAM_INVALID, NULL },
+    };
+    mpv_render_context *sw = nullptr;
+    int status = mpv_render_context_create(&sw, _mpv, params);
+    if (status >= 0) _renderContext = sw;
+    return status;
+}
+
+- (BOOL)setupGLAndMpv {
+    // Some host apps change the process numeric locale. libmpv rejects this
+    // before it even constructs a handle. Leave all other locale categories alone.
+    static std::mutex creationMutex;
+    {
+        std::lock_guard<std::mutex> guard(creationMutex);
+        _mpv = mpv_create();
+        if (!_mpv) {
+            const char *numeric = std::setlocale(LC_NUMERIC, nullptr);
+            if (numeric && std::strcmp(numeric, "C") != 0 && std::setlocale(LC_NUMERIC, "C")) {
+                _mpv = mpv_create();
+            }
+        }
+    }
     if (!_mpv) {
+        NSLog(@"[MarcoMPV] mpv_create failed");
         return NO;
     }
 
@@ -640,7 +678,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "gamut-mapping-mode", "perceptual");
     mpv_set_option_string(_mpv, "target-trc", "srgb");
 
-    if (mpv_initialize(_mpv) < 0) {
+    int initStatus = mpv_initialize(_mpv);
+    if (initStatus < 0) {
+        NSLog(@"[MarcoMPV] mpv_initialize failed (%d)", initStatus);
         return NO;
     }
 
@@ -678,33 +718,42 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_observe_property(_mpv, 32, "sub-text", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 33, "sub-visibility", MPV_FORMAT_FLAG);
 
-    __block int rcStatus = -1;
+    BOOL surfaceReady = [self prepareOpenGLSurface];
     dispatch_sync(_renderQueue, ^{
-        if (![EAGLContext setCurrentContext:self->_eaglContext]) {
-            return;
+        BOOL bound = self->_eaglContext && [EAGLContext setCurrentContext:self->_eaglContext];
+        int glStatus = -1;
+        if (surfaceReady && bound) {
+            mpv_opengl_init_params glInit = {
+                .get_proc_address = MMMpvGetGLProcAddress,
+                .get_proc_address_ctx = NULL,
+            };
+            mpv_render_param params[] = {
+                { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_OPENGL },
+                { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
+                { MPV_RENDER_PARAM_INVALID, NULL },
+            };
+            mpv_render_context *gl = nullptr;
+            glStatus = mpv_render_context_create(&gl, self->_mpv, params);
+            if (glStatus >= 0) self->_renderContext = gl;
         }
-        mpv_opengl_init_params glInit = {
-            .get_proc_address = MMMpvGetGLProcAddress,
-            .get_proc_address_ctx = NULL,
-        };
-        mpv_render_param params[] = {
-            { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_OPENGL },
-            { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
-            { MPV_RENDER_PARAM_INVALID, NULL },
-        };
-        rcStatus = mpv_render_context_create(&self->_renderContext, self->_mpv, params);
-        if (rcStatus >= 0 && self->_renderContext) {
-            mpv_render_context_set_update_callback(
-                self->_renderContext,
-                MMMpvRenderUpdateCallback,
-                (__bridge void *)self
-            );
+        if (!self->_renderContext) {
+            // Preserve the demuxer and VideoToolbox copy-back decoder for MKV
+            // when EAGL, IOSurface attachment or libmpv's GL backend is unavailable.
+            if (bound) [self releaseFramebuffersOnRenderQueue];
+            if (self->_textureCache) {
+                CFRelease(self->_textureCache);
+                self->_textureCache = NULL;
+            }
+            int swStatus = [self createInlineSoftwareContextOnRenderQueue];
+            NSLog(@"[MarcoMPV] GL surface=%d context=%d, software context=%d", surfaceReady, glStatus, swStatus);
         }
-        [EAGLContext setCurrentContext:nil];
+        if (bound) [EAGLContext setCurrentContext:nil];
+        if (self->_usesSoftwareRenderer) self->_eaglContext = nil;
+        if (self->_renderContext) {
+            mpv_render_context_set_update_callback(self->_renderContext, MMMpvRenderUpdateCallback, (__bridge void *)self);
+        }
     });
-    if (rcStatus < 0 || !_renderContext) {
-        return NO;
-    }
+    if (!_renderContext) return NO;
 
     _eventThread = [[NSThread alloc] initWithTarget:self selector:@selector(eventLoopMain) object:nil];
     _eventThread.name = @"marco-mpv-events";
@@ -844,7 +893,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         ok = [self allocateFramebuffersOnRenderQueueWidth:width height:height halfFloat:YES];
         builtHalfFloat = ok;
         if (!ok) {
-            while (glGetError() != GL_NO_ERROR) {}
+            for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {}
         }
     }
     if (!ok) {
@@ -924,6 +973,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     int safeH = (height >= 90 ? height : 480) & ~1;
     NSDictionary *pbAttrs = @{
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
         (id)kCVPixelBufferCGImageCompatibilityKey: @YES,
         (id)kCVPixelBufferCGBitmapContextCompatibilityKey: @YES,
     };
@@ -987,7 +1037,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
     const double nowSec = CACurrentMediaTime();
     // Pace background PiP frames to ~30fps max so 60fps sources use half the swscale CPU in background.
-    if (!force && _lastRenderedMediaTime > 0.0 && (nowSec - _lastRenderedMediaTime) < 0.029 && _consecutiveSkippedFrames < 3) {
+    if (_softwarePiPActive.load() && !force && _lastRenderedMediaTime > 0.0 &&
+        (nowSec - _lastRenderedMediaTime) < 0.029 && _consecutiveSkippedFrames < 3) {
         [self skipCurrentMpvFrameOnRenderQueue];
         return;
     }
@@ -996,6 +1047,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     int targetH = (_swDesiredHeight >= 90 ? _swDesiredHeight : 480) & ~1;
     if (!_swPixelBuffers[0] || _swWidth != targetW || _swHeight != targetH) {
         if (![self rebuildSoftwarePiPBuffersOnRenderQueueWidth:targetW height:targetH]) {
+            if (_usesSoftwareRenderer && !_softwarePiPActive.load() && !_renderingPaused.exchange(true)) {
+                [self emitEvent:@"renderer-unavailable" payload:@{}];
+            }
             return;
         }
     }
@@ -1047,6 +1101,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
     mpv_render_context_report_swap(_renderContext);
 
+    if (err < 0 && _usesSoftwareRenderer && !_softwarePiPActive.load() && !_renderingPaused.exchange(true)) {
+        [self emitEvent:@"renderer-unavailable" payload:@{}];
+    }
     if (err >= 0) {
         _lastRenderedMediaTime = nowSec;
         _consecutiveSkippedFrames = 0;
@@ -1095,7 +1152,7 @@ struct MMEaglContextScope {
         return;
     }
 
-    if (_softwarePiPActive.load(std::memory_order_acquire)) {
+    if (_usesSoftwareRenderer || _softwarePiPActive.load(std::memory_order_acquire)) {
         [self renderSoftwarePiPOnRenderQueueForce:force];
         return;
     }
@@ -1328,14 +1385,17 @@ struct MMEaglContextScope {
                             [self emitEvent:@"seek" payload:@{}];
                             break;
                         case MPV_EVENT_VIDEO_RECONFIG: {
-                            if (_softwarePiPActive.load(std::memory_order_acquire)) {
+                            if (_usesSoftwareRenderer || _softwarePiPActive.load(std::memory_order_acquire)) {
                                 int64_t vw = [self getPropertyInt64:@"video-params/w" defaultValue:1280];
                                 int64_t vh = [self getPropertyInt64:@"video-params/h" defaultValue:720];
-                                MMDrawableSize pipSz = MMComputeSoftwarePiPSize((int)vw, (int)vh);
                                 __weak typeof(self) weakSelf = self;
                                 dispatch_async(_renderQueue, ^{
                                     MMMpvNativeBridge *strongSelf = weakSelf;
                                     if (!strongSelf) return;
+                                    strongSelf->_swVideoWidth = (int)vw;
+                                    strongSelf->_swVideoHeight = (int)vh;
+                                    MMDrawableSize pipSz = MMComputeSoftwarePiPSize((int)vw, (int)vh,
+                                        strongSelf->_usesSoftwareRenderer && !strongSelf->_softwarePiPActive.load());
                                     strongSelf->_swDesiredWidth = pipSz.width;
                                     strongSelf->_swDesiredHeight = pipSz.height;
                                 });
@@ -1507,6 +1567,9 @@ struct MMEaglContextScope {
     NSString *effectiveVal = ([name isEqualToString:@"vd-lavc-threads"] && [[value lowercaseString] isEqualToString:@"auto"])
         ? @"0"
         : value;
+    if (_usesSoftwareRenderer && [name isEqualToString:@"hwdec"] && ![value isEqualToString:@"no"]) {
+        effectiveVal = @"videotoolbox-copy";
+    }
     return mpv_set_property_string(_mpv, name.UTF8String, effectiveVal.UTF8String) >= 0;
 }
 
@@ -1698,10 +1761,10 @@ struct MMEaglContextScope {
         if (!strongSelf || strongSelf->_destroyed.load() || strongSelf->_renderingPaused.load(std::memory_order_acquire)) {
             return;
         }
-        if (strongSelf->_softwarePiPActive.load(std::memory_order_acquire)) {
+        if (strongSelf->_usesSoftwareRenderer || strongSelf->_softwarePiPActive.load(std::memory_order_acquire)) {
             strongSelf->_lastRenderedMediaTime = 0.0;
             strongSelf->_consecutiveSkippedFrames = 0;
-            [strongSelf renderSoftwarePiPOnRenderQueueForce:YES];
+            [strongSelf renderOnRenderQueueForce:YES];
             return;
         }
         if (!strongSelf->_eaglContext || !strongSelf->_glContextAccessAllowed.load(std::memory_order_acquire)) {
@@ -1735,6 +1798,22 @@ struct MMEaglContextScope {
     if (_destroyed.load() || !_renderQueue || !_mpv) return;
     if (!allowGLContextAccess) {
         _glContextAccessAllowed.store(false, std::memory_order_release);
+    }
+    if (_usesSoftwareRenderer) {
+        // The very same renderer feeds PiP and the inline view. Never try to
+        // recreate the unavailable GL backend on a foreground transition.
+        dispatch_block_t switchOutput = ^{
+            if (self->_destroyed.load()) return;
+            self->_softwarePiPActive.store(enabled);
+            MMDrawableSize size = MMComputeSoftwarePiPSize(self->_swVideoWidth, self->_swVideoHeight, !enabled);
+            self->_swDesiredWidth = size.width;
+            self->_swDesiredHeight = size.height;
+            self->_lastRenderedMediaTime = 0;
+        };
+        if (dispatch_get_specific(&kMpvRenderQueueKey) == &kMpvRenderQueueKey) switchOutput();
+        else dispatch_sync(_renderQueue, switchOutput);
+        [self setRenderingPaused:NO];
+        return;
     }
     const bool currentlySw = _softwarePiPActive.load(std::memory_order_acquire);
     if ((enabled && currentlySw) || (!enabled && !currentlySw)) {
@@ -2046,13 +2125,9 @@ struct MMEaglContextScope {
                 { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
                 { MPV_RENDER_PARAM_INVALID, NULL },
             };
-            int rc = mpv_render_context_create(&self->_renderContext, self->_mpv, glParams);
-            if (rc >= 0 && self->_renderContext) {
-                mpv_render_context_set_update_callback(
-                    self->_renderContext,
-                    MMMpvRenderUpdateCallback,
-                    (__bridge void *)self
-                );
+            mpv_render_context *restoredGL = nullptr;
+            if (mpv_render_context_create(&restoredGL, self->_mpv, glParams) >= 0) {
+                self->_renderContext = restoredGL;
             }
             if (self->_textureCache) {
                 CVOpenGLESTextureCacheFlush(self->_textureCache, 0);
@@ -2068,6 +2143,20 @@ struct MMEaglContextScope {
             self->_nextAllowedTargetTimeUs = 0;
             self->_lastSeenTargetTimeUs = 0;
             self->_consecutiveSkippedFrames = 0;
+            if (!self->_renderContext || !self->_fbos[0] || !self->_pixelBuffers[0]) {
+                if (self->_renderContext) mpv_render_context_free(self->_renderContext);
+                self->_renderContext = nullptr;
+                [self releaseFramebuffersOnRenderQueue];
+            }
+        }
+        if (!self->_renderContext) {
+            [self createInlineSoftwareContextOnRenderQueue];
+            restoreHwdec = @"videotoolbox-copy";
+        }
+        if (self->_renderContext) {
+            mpv_render_context_set_update_callback(self->_renderContext, MMMpvRenderUpdateCallback, (__bridge void *)self);
+        } else {
+            [self emitEvent:@"renderer-unavailable" payload:@{}];
         }
     };
 
@@ -2205,7 +2294,7 @@ struct MMEaglContextScope {
 
     if (_renderQueue) {
         dispatch_block_t glCleanup = ^{
-            const bool isSwMode = self->_softwarePiPActive.load(std::memory_order_acquire);
+            const bool isSwMode = self->_usesSoftwareRenderer || self->_softwarePiPActive.load(std::memory_order_acquire);
             const bool canTouchGL = !isSwMode
                 && self->_glContextAccessAllowed.load(std::memory_order_acquire)
                 && self->_eaglContext != nil;

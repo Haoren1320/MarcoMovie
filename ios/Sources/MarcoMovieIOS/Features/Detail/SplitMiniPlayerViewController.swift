@@ -2093,7 +2093,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         // Bottom bar: Play/Pause, Mute, Status pill, Portrait button, Fullscreen button
         miniPlayToggleButton.accessibilityIdentifier = "marco.stage2.play_toggle"
-        miniPlayToggleButton.accessibilityLabel = "播放或暂停"
+        miniPlayToggleButton.accessibilityLabel = "播放"
         miniPlayToggleButton.addTarget(self, action: #selector(handleMiniPlayToggleTapped), for: .touchUpInside)
 
         miniMuteToggleButton.accessibilityIdentifier = "marco.stage2.mute_toggle"
@@ -3071,7 +3071,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func refreshMiniPlayerOverlayUI() {
-        miniPlayToggleButton.setSymbol(isMiniPlaying ? "pause.fill" : "play.fill")
+        let retry = isShowingPlaybackErrorOverlay
+        let action = retry ? "重试播放" : (isMiniPlaying ? "暂停" : "播放")
+        let symbol = retry ? "arrow.clockwise" : (isMiniPlaying ? "pause.fill" : "play.fill")
+        for button in [miniPlayToggleButton, tabletopPlayPauseButton] {
+            button.backgroundColor = isMiniPlaying ? UIColor.black.withAlphaComponent(0.48) : MarcoColors.playbackActionFill
+            button.accessibilityLabel = action
+        }
+        miniPlayToggleButton.setSymbol(symbol)
         miniMuteToggleButton.setSymbol(isMiniMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
         miniStatusLabel.text = miniStatusText
         refreshTabletopControlDeckUI()
@@ -3089,7 +3096,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func refreshTabletopControlDeckUI() {
-        tabletopPlayPauseButton.setSymbol(isMiniPlaying ? "pause.fill" : "play.fill", pointSize: 15.0)
+        tabletopPlayPauseButton.setSymbol(isShowingPlaybackErrorOverlay ? "arrow.clockwise" :
+            (isMiniPlaying ? "pause.fill" : "play.fill"), pointSize: 15.0)
         tabletopMuteButton.setSymbol(isMiniMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", pointSize: 13.5)
 
         let totalCount = orderedEpisodeIndices.count
@@ -3453,10 +3461,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
             return nil
         }()
-        let isNetdiskContext = authIssue != nil
-            || currentActiveLine?.isNetdiskLine == true
-            || (detectedDriveKey != nil)
-
         if let auth = authIssue {
             let dk = detectedDriveKey ?? auth.driveKey
             pendingNetdiskAuthDriveKey = dk.isEmpty ? nil : dk
@@ -3473,12 +3477,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
             miniStatusText = title
             showMiniPlaybackErrorOverlay(title: title, message: displayMsg, showNetdiskLogin: true)
         } else {
-            if let dk = detectedDriveKey, !dk.isEmpty {
-                pendingNetdiskAuthDriveKey = dk
-                pendingNetdiskAuthEpisodeIndex = targetPlaybackEpisodeIndex()
-                pendingNetdiskAuthWasExpired = false
-                pendingNetdiskAuthInitialCredential = store.storage.netdiskCredential(for: dk)
-            }
+            pendingNetdiskAuthDriveKey = nil
+            pendingNetdiskAuthEpisodeIndex = nil
+            pendingNetdiskAuthWasExpired = false
+            pendingNetdiskAuthInitialCredential = ""
             let activeProxyUpstreamFailure: String? = {
                 if let sid = session.activeHeaderProxySessionId,
                    let reason = session.headerProxy.lastUpstreamFailureReason(forSessionId: sid),
@@ -3515,9 +3517,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
             miniStatusText = "播放失败"
             showMiniPlaybackErrorOverlay(
-                title: "当前线路播放失败",
+                title: trimmedReason.hasPrefix("MPV ") ? "播放器启动失败" : "当前线路播放失败",
                 message: displayMsg,
-                showNetdiskLogin: isNetdiskContext
+                showNetdiskLogin: false
             )
         }
         refreshMiniPlayerOverlayUI()
@@ -3546,7 +3548,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let isNetdiskContext = sharedPlaybackSession.activeRangeProxyResourceId != nil
             || currentActiveLine?.isNetdiskLine == true
             || (focusedEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentActiveLine?.name ?? "") } != nil)
-        if !hasRetriedNativeNetdiskFallbackForCurrentLoad,
+        if !sharedPlaybackSession.mpvRendererUnavailable, !hasRetriedNativeNetdiskFallbackForCurrentLoad,
            let line = currentActiveLine,
            line.episodes.indices.contains(currentEpIdx)
         {
@@ -3571,8 +3573,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 return
             }
         }
-        if isUnknownFormat,
-           isNetdiskContext,
+        if isUnknownFormat || (sharedPlaybackSession.mpvRendererUnavailable && sharedPlaybackSession.isExplicitMpvOnlyContainer),
+           isNetdiskContext, !isLiveRoomDetail,
            !hasRetriedNetdiskTranscodeForCurrentLoad,
            let line = currentActiveLine,
            line.episodes.indices.contains(currentEpIdx)
@@ -3941,6 +3943,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         hasTriedMpvForCurrentLoad = false
         let transcoding = qualityPreferenceOverride?.lowercased() == "transcode"
         let retryingRoute = isNativeNetdiskFallbackRetry || transcoding
+        if !retryingRoute { sharedPlaybackSession.mpvRendererUnavailable = false }
         if retryingRoute {
             sharedPlaybackSession.routeMonitor.recover()
         } else {
@@ -4201,7 +4204,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     preferredMode: prefs.iosEngineMode,
                     preferredToneMapping: prefs.hdrToneMapping,
                     vocalLoudness: prefs.vocalLoudness,
-                    mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
+                    mpvAvailable: self.sharedPlaybackSession.canStartMpv
                 )
 
                 // Wrap through LocalHeaderProxyServer when Tier 2 (Proxy Wash) is chosen OR when probing
@@ -4311,6 +4314,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     session.currentLineIndex = lineIndex
                     session.currentEpisodeIndex = episodeIndex
                     session.currentPositionMs = startPositionMs
+                    session.isExplicitMpvOnlyContainer = StreamQualityAutoRouter.isExplicitMpvOnlyContainer(
+                        stream: streamProfile, magic: probeResult?.magicKind
+                    )
                     session.currentResolvedPlayback = adoptedResolved
                     session.currentResolvedURL = adoptedPlayableUrl
                     session.currentOriginalStreamURL = originalUrlStr
@@ -4342,6 +4348,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     session.syncedAggregatedSources = self.aggregatedSources
                     session.syncedActiveDepotIdentifier = self.selectedDepotOptionId
 
+                    if session.mpvRendererUnavailable && session.isExplicitMpvOnlyContainer {
+                        self.handleExhaustedMiniPlaybackFailure(positionMs: startPositionMs,
+                            failureReason: "MPV 视频输出不可用，网盘未返回兼容的转码流，请切换线路")
+                        return true
+                    }
                     self.startMiniEnginePlayback(
                         tier: decision.effectiveExecutionTier,
                         plan: decision.adaptivePlan,
@@ -4611,29 +4622,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
             return focusedEpisode()
         }()
         let resolvedPlayback = session.currentResolvedPlayback
-        let isExplicitMpvOnlyContainer: Bool = {
-            let mpvOnlyExts: Set<String> = ["mkv", "avi", "flv", "wmv", "iso", "rmvb", "webm"]
-            let hint = (resolvedPlayback?.containerHint.isEmpty == false ? resolvedPlayback?.containerHint : activeEpisode?.containerHint)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            if mpvOnlyExts.contains(hint) || hint.contains("matroska") || hint.contains("x-iso") {
-                return true
-            }
-            let urlExt = baseUrl.pathExtension.lowercased()
-            if mpvOnlyExts.contains(urlExt) {
-                return true
-            }
-            let origNameExt = ((activeEpisode?.originalFileName ?? "") as NSString).pathExtension.lowercased()
-            if mpvOnlyExts.contains(origNameExt) {
-                return true
-            }
-            let epNameExt = ((activeEpisode?.name ?? "") as NSString).pathExtension.lowercased()
-            return mpvOnlyExts.contains(epNameExt)
-        }()
+        let isExplicitMpvOnlyContainer = session.isExplicitMpvOnlyContainer
 
         let targetTier: IosDecoderTier
         if let step = escalator.escalateAfterFailure(
-            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
+            mpvAvailable: session.canStartMpv,
             allowProxyWash: allowWash
         ) {
             session.fallbackEscalator = escalator
@@ -4701,7 +4694,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             preferredMode: targetTier.engineMode,
             preferredToneMapping: prefs.hdrToneMapping,
             vocalLoudness: prefs.vocalLoudness,
-            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
+            mpvAvailable: session.canStartMpv
         )
 
         let carryMs = max(session.currentPositionMs, positionMs)
@@ -4748,7 +4741,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                             title: displayTitle,
                             subtitle: epTitle
                         )
-                    } else if !self.hasTriedMpvForCurrentLoad && MarcoMpvMetalView.isRuntimeAvailable {
+                    } else if !self.hasTriedMpvForCurrentLoad && session.canStartMpv {
                         let fallbackDecision = StreamQualityAutoRouter.route(
                             stream: streamProfile,
                             headers: headers,
@@ -7824,26 +7817,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
-        guard !isSessionHandedOffToFullscreen else { return }
-        if !hasTriedAvPlayerForCurrentLoad, let url = sharedPlaybackSession.currentResolvedURL {
-            let plan = AdaptivePlaybackAutoTuner.buildPlan(
-                preferredMode: .avplayer,
-                stream: StreamFeatureProfile(url: url.absoluteString, isLive: isLiveRoomDetail),
-                hardware: DeviceHardwareProfile.current(maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()),
-                mpvAvailable: false
-            )
-            startMiniEnginePlayback(
-                tier: .avPlayerHardware,
-                plan: plan,
-                url: url,
-                headers: sharedPlaybackSession.currentResolvedHeaders,
-                startPositionMs: sharedPlaybackSession.currentPositionMs,
-                isLive: isLiveRoomDetail,
-                title: effectiveDisplayTitle,
-                subtitle: focusedEpisode()?.name ?? ""
-            )
-            return
-        }
-        escalateMiniPlayerSilently(positionMs: sharedPlaybackSession.currentPositionMs, failureReason: reason)
+        let session = sharedPlaybackSession
+        guard !isSessionHandedOffToFullscreen, session.activeEngineMode == .mpv,
+              view === session.mpvMetalView else { return }
+        session.mpvRendererUnavailable = true
+        escalateMiniPlayerSilently(positionMs: session.currentPositionMs, failureReason: reason)
     }
 }

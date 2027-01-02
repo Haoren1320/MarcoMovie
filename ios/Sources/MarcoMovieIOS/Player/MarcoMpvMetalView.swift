@@ -208,7 +208,7 @@ public final class MarcoMpvMetalView: UIView {
         #endif
     }
 
-    public static let lightSimulatorFallbackMessage = "当前为轻量模拟器模式，已自动使用 AVPlayer 播放"
+    public static let lightSimulatorFallbackMessage = "当前轻量构建未包含 MPV 播放内核"
 
     public weak var delegate: MarcoMpvMetalViewDelegate?
     public var onPiPFrameOutput: ((
@@ -2774,7 +2774,7 @@ public final class MarcoMpvMetalView: UIView {
         pendingExternalSubtitles = externalSubtitles
         guard Self.isRuntimeAvailable else {
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
+                guard let self, !self.isDestroyed, self.currentLoadToken == activeLoadToken else { return }
                 self.delegate?.mpvMetalView(self, onUnavailable: Self.lightSimulatorFallbackMessage)
             }
             return
@@ -2785,8 +2785,8 @@ public final class MarcoMpvMetalView: UIView {
         configureAudioSessionForMpv()
         guard let target = ensureBridgeReady() else {
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.delegate?.mpvMetalView(self, onUnavailable: "libmpv 渲染引擎初始化失败，已切换至 AVPlayer")
+                guard let self, !self.isDestroyed, self.currentLoadToken == activeLoadToken else { return }
+                self.delegate?.mpvMetalView(self, onUnavailable: "MPV 视频输出初始化失败，请重试或切换到其他线路")
             }
             return
         }
@@ -3988,6 +3988,8 @@ public final class MarcoMpvMetalView: UIView {
     #if canImport(MarcoNativeBridges)
     private func handleMpvEvent(name: String, payload: [String: Any]) {
         switch name {
+        case "renderer-unavailable":
+            delegate?.mpvMetalView(self, onUnavailable: "MPV 无法输出画面，请重试或切换到其他线路")
         case "file-loaded":
             hasLoadedCurrentFile = true
             // A resize or a prewarmed GL surface can submit a blank buffer before

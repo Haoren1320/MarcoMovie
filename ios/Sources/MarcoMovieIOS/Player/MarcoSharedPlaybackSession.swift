@@ -85,6 +85,10 @@ public final class MarcoSharedPlaybackSession {
     public var activeDecoderTier: IosDecoderTier = .avPlayerHardware
     public var activeEngineMode: IosPlaybackEngineMode = .avplayer
     public var activeAdaptivePlan: AdaptivePlaybackPlan?
+    // Keep the actual resolved format and renderer failure across mini/fullscreen handoffs.
+    var mpvRendererUnavailable = false
+    var isExplicitMpvOnlyContainer = false
+    var canStartMpv: Bool { !mpvRendererUnavailable && MarcoMpvMetalView.isRuntimeAvailable }
 
     public var currentLineIndex: Int
     public var currentEpisodeIndex: Int

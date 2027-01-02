@@ -7762,6 +7762,23 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             sim_src,
         )
 
+    def test_mpv_failed_surface_has_inline_software_output_and_no_false_login(self) -> None:
+        bridge = (IOS_DIR / "Sources/MarcoNativeBridges/MMMpvNativeBridge.mm").read_text(encoding="utf-8")
+        app = IOS_DIR / "Sources/MarcoMovieIOS"
+        view = (app / "Player/MarcoMpvMetalView.swift").read_text(encoding="utf-8")
+        self.assertIn("std::setlocale(LC_NUMERIC", bridge)
+        self.assertGreaterEqual(bridge.count("[self createInlineSoftwareContextOnRenderQueue]"), 2)
+        self.assertIn("if (_usesSoftwareRenderer || _softwarePiPActive.load", bridge)
+        self.assertIn('effectiveVal = @"videotoolbox-copy"', bridge)
+        self.assertIn('case "renderer-unavailable"', view)
+        self.assertNotIn("已切换至 AVPlayer", view)
+        for file in ("Features/Detail/SplitMiniPlayerViewController.swift", "Player/CinemaPlayerViewController.swift"):
+            controller = (app / file).read_text(encoding="utf-8")
+            self.assertIn(".mpvRendererUnavailable = true", controller)
+            self.assertIn("StreamQualityAutoRouter.isExplicitMpvOnlyContainer(", controller)
+            self.assertIn(".canStartMpv", controller)
+            self.assertNotIn("showNetdiskLogin: isNetdiskContext", controller)
+
     def test_high_fps_speedup_pacing_and_player_touch_dismissal_guardrails(self) -> None:
         """Guardrails for 60FPS speed-up frame pacing / GLES->Metal sync and player HUD touch / Back rotation dismissal safety."""
         # 1. Core frame pacing planner & skip-cadence math (UIKit-free)

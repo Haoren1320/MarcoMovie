@@ -97,6 +97,8 @@ public enum MarcoColors {
         dark: UIColor(red: 0.988, green: 0.988, blue: 0.996, alpha: 1.0)
     )
 
+    public static let playbackActionFill = UIColor(red: 0.0, green: 0.38, blue: 0.86, alpha: 1)
+
     /// Primary solid CTA foreground contrasting with `primaryActionFill`.
     public static let primaryActionForeground: UIColor = dynamic(
         light: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1.0),
@@ -606,6 +608,8 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
         case adaptiveSolid
         /// White action over a dark cinema backdrop.
         case heroWhite
+        /// Always distinguish the primary play action from neutral controls on poster artwork.
+        case playback
         /// Uses native iOS 26 `.prominentGlass()` when available, falling back to `adaptiveSolid`.
         case prominentGlass
     }
@@ -765,6 +769,8 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
 
     private func resolvedColors() -> (fill: UIColor, foreground: UIColor) {
         switch appearanceStyle {
+        case .playback:
+            return (MarcoColors.playbackActionFill, .white)
         case .heroWhite:
             return (
                 UIColor.white,
@@ -789,6 +795,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
             if #available(iOS 26.0, *), usesNativeGlass {
                 updateHeroElevationShadow()
                 var cfg = UIButton.Configuration.prominentGlass()
+                if appearanceStyle == .playback { tintColor = colors.fill }
                 cfg.attributedTitle = attrTitle
                 cfg.titleLineBreakMode = .byTruncatingTail
                 cfg.image = symbol

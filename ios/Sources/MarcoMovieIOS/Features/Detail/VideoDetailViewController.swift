@@ -288,7 +288,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         stillView.addSubview(episodeFallbackBadgeLabel)
 
         focusedPlayBadge.translatesAutoresizingMaskIntoConstraints = false
-        focusedPlayBadge.backgroundColor = UIColor.black.withAlphaComponent(0.56)
+        focusedPlayBadge.backgroundColor = MarcoColors.playbackActionFill
         focusedPlayBadge.layer.cornerCurve = .continuous
         focusedPlayBadge.layer.cornerRadius = 16
         focusedPlayBadge.layer.borderWidth = 0.75
@@ -1253,7 +1253,7 @@ public final class VideoDetailViewController: UIViewController,
     private let primaryPlayButton = MarcoPrimaryButton(
         title: "播放",
         symbolName: "play.fill",
-        appearance: .heroWhite,
+        appearance: .playback,
         isPill: true
     )
     private let heroActionRow = UIStackView()
@@ -3340,7 +3340,7 @@ public final class VideoDetailViewController: UIViewController,
             floatingBackGlass.overrideUserInterfaceStyle = .dark
             floatingFavoriteGlass.setOverDarkBackdrop(true)
             mediaBadgeRow.onDarkBackdrop = true
-            primaryPlayButton.setAppearance(.heroWhite)
+            primaryPlayButton.setAppearance(.playback)
             castSectionView.overrideUserInterfaceStyle = .dark
             routeControlCard.setOverDarkBackdrop(true)
             episodesSection.overrideUserInterfaceStyle = .dark

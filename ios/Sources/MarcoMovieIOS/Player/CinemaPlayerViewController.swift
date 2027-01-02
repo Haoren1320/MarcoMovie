@@ -4856,6 +4856,7 @@ public final class CinemaPlayerViewController: UIViewController,
         preservingAttempts: Bool = false
     ) {
         if qualityPreferenceOverride == nil {
+            playbackSession.mpvRendererUnavailable = false
             playbackSession.routeMonitor.begin(
                 site: context.site, depot: context.activeDepotIdentifier, line: currentLine(),
                 index: currentLineIndex, enabled: canShowRouteReport,
@@ -5445,7 +5446,10 @@ public final class CinemaPlayerViewController: UIViewController,
             preferredMode: prefs.iosEngineMode,
             preferredToneMapping: hdrToneMapping,
             vocalLoudness: vocalLoudness,
-            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
+            mpvAvailable: playbackSession.canStartMpv
+        )
+        let requiresMpv = StreamQualityAutoRouter.isExplicitMpvOnlyContainer(
+            stream: streamProfile, magic: probeResult?.magicKind
         )
 
         let probedNeedsHlsWash = probeResult?.magicKind == .m3u8Playlist
@@ -5502,7 +5506,7 @@ public final class CinemaPlayerViewController: UIViewController,
                       let proxied = await registerFreshProxyWashURL(from: rawUpstream, headers: headers, allowInvalidCert: allowInvalidCert)
             {
                 finalPlayableURL = proxied
-            } else if MarcoMpvMetalView.isRuntimeAvailable,
+            } else if playbackSession.canStartMpv,
                       let unwrapped = unwrappedTargetForDirectOrMpv(forMpvEngine: true)
             {
                 effectiveTier = .mpvMetalHardware
@@ -5541,6 +5545,7 @@ public final class CinemaPlayerViewController: UIViewController,
             self.currentResolvedHeaders = headers
             self.currentResolvedDanmakuUrls = effectiveResolvedPlayback?.danmakuUrls ?? []
             self.currentResolutionBadge = badge
+            self.playbackSession.isExplicitMpvOnlyContainer = requiresMpv
             self.activeDecoderTier = chosenTier
             self.activeAdaptivePlan = chosenPlan
             self.fallbackEscalator = SilentFallbackEscalator(initialTier: chosenTier)
@@ -5564,6 +5569,11 @@ public final class CinemaPlayerViewController: UIViewController,
             )
 
             self.refreshMetadataLabels()
+            if self.playbackSession.mpvRendererUnavailable && requiresMpv {
+                self.setBufferingOverlay(visible: false, text: nil)
+                self.showPlaybackError("MPV 视频输出不可用，网盘未返回兼容的转码流，请切换线路")
+                return
+            }
             self.startPlayback(
                 on: chosenEngine,
                 url: chosenURL,
@@ -5699,7 +5709,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let isNetdiskContext = activeRangeProxyResourceId != nil
             || currentLine()?.isNetdiskLine == true
             || (currentEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentLine()?.name ?? "") } != nil)
-        if isUnknownFormat,
+        if isUnknownFormat || (playbackSession.mpvRendererUnavailable && playbackSession.isExplicitMpvOnlyContainer),
            isNetdiskContext,
            !hasRetriedNetdiskTranscodeForCurrentLoad,
            !context.demoPreviewMode,
@@ -5712,6 +5722,11 @@ public final class CinemaPlayerViewController: UIViewController,
                 ensureProxiesHealthy: false,
                 qualityPreferenceOverride: "transcode"
             )
+            return
+        }
+        if playbackSession.mpvRendererUnavailable {
+            setBufferingOverlay(visible: false, text: nil)
+            showPlaybackError(reason)
             return
         }
         let candidateUrl = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6649,7 +6664,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         guard var escalator = fallbackEscalator,
               let step = escalator.escalateAfterFailure(
-                  mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
+                  mpvAvailable: playbackSession.canStartMpv,
                   allowProxyWash: allowProxyWash
               )
         else {
@@ -6685,7 +6700,7 @@ public final class CinemaPlayerViewController: UIViewController,
                             headers: headersCopy,
                             startPositionMs: carryPosMs
                         )
-                    } else if MarcoMpvMetalView.isRuntimeAvailable,
+                    } else if self.playbackSession.canStartMpv,
                               let unwrapped = self.unwrappedTargetForDirectOrMpv(forMpvEngine: true)
                     {
                         self.activeDecoderTier = .mpvMetalHardware
@@ -15536,16 +15551,18 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
-        activeDecoderTier = .avPlayerHardware
-        if let unwrapped = unwrappedTargetForDirectOrMpv() {
-            currentResolvedURL = unwrapped.url
-            startPlayback(
-                on: .avplayer,
-                url: unwrapped.url,
-                headers: unwrapped.headers,
-                startPositionMs: currentPositionMs
-            )
+        guard view === mpvMetalView, activeEngineMode == .mpv, !isDismissing,
+              !isReturningToMiniPortrait else { return }
+        playbackSession.mpvRendererUnavailable = true
+        let triedAV = fallbackEscalator?.attemptedTiers.contains { $0.engineMode == .avplayer } == true
+        guard !triedAV, !playbackSession.isExplicitMpvOnlyContainer, let url = currentResolvedURL else {
+            attemptLateSniffOrShowError(reason: reason)
+            return
         }
+        // Keep the resolved URL, including any local proxy lease and required headers.
+        activeDecoderTier = .avPlayerHardware
+        fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
+        startPlayback(on: .avplayer, url: url, headers: currentResolvedHeaders, startPositionMs: currentPositionMs)
     }
 
     // MARK: - MarcoMpvPiPCoordinatorDelegate
