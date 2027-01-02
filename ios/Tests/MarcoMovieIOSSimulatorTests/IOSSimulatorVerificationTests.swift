@@ -9558,7 +9558,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertEqual(page.tableView.style, .insetGrouped)
             XCTAssertTrue(page.tableView.visibleCells.allSatisfy { $0.frame.width <= page.tableView.bounds.width + 1 })
         }
-        for (page, counts) in [(playback, [5, 4, 3]), (audioVideo, [6]), (controls, [3, 1])] {
+        for (page, counts) in [(playback, [5, 4, 3]), (audioVideo, [7]), (controls, [3, 1])] {
             let actual = (0..<page.numberOfSections(in: page.tableView)).map {
                 page.tableView(page.tableView, numberOfRowsInSection: $0)
             }
@@ -9569,6 +9569,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(gesture.accessibilityIdentifier, "marco.settings.double_tap.left")
         let engine = audioVideo.tableView(audioVideo.tableView, cellForRowAt: firstRow)
         XCTAssertEqual(engine.textLabel?.text, "默认播放内核")
+        let diagnostics = audioVideo.tableView(audioVideo.tableView, cellForRowAt: IndexPath(row: 6, section: 0))
+        XCTAssertEqual(diagnostics.accessibilityIdentifier, "marco.settings.mpv.diagnostics")
+        XCTAssertEqual(diagnostics.textLabel?.text, "MPV 渲染诊断")
+        XCTAssertFalse(MarcoMpvMetalView.renderDiagnostics.isEmpty)
         let row = playback.tableView(playback.tableView, cellForRowAt: firstRow)
         let toggle = try XCTUnwrap(row.accessoryView as? UISwitch)
         let original = store.storage.preferences().autoNext

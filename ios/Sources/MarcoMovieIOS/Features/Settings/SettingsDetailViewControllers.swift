@@ -1022,7 +1022,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             switch self {
             case .toolbar: return 1
             case .gestures, .cache: return 3
-            case .output: return 6
+            case .output: return 7
             case .behavior: return 5
             case .overlay: return 4
             }
@@ -1187,6 +1187,13 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.iosMpvLargeBuffer = on }
                 }
+            case 6:
+                let cell = makeIconValueCell(
+                    title: "MPV 渲染诊断", detail: "最近一次播放",
+                    symbol: "waveform.path.ecg", tint: .systemBlue, accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.mpv.diagnostics"
+                return cell
             default:
                 return makeIconValueCell(
                     title: "人声增强预设",
@@ -1435,6 +1442,15 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
+
+        case (.output, 6):
+            let report = "iOS \(UIDevice.current.systemVersion)\n" + MarcoMpvMetalView.renderDiagnostics
+            let alert = UIAlertController(title: "MPV 渲染诊断", message: report, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "复制诊断", style: .default) { _ in
+                UIPasteboard.general.string = report
+            })
+            alert.addAction(UIAlertAction(title: "关闭", style: .cancel))
+            present(alert, animated: true)
 
         case (.output, 5):
             let sheet = UIAlertController(title: "人声增强预设", message: nil, preferredStyle: .actionSheet)

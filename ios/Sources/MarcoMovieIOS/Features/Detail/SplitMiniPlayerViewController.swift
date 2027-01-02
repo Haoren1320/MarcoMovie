@@ -3575,6 +3575,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
         if isUnknownFormat || (sharedPlaybackSession.mpvRendererUnavailable && sharedPlaybackSession.isExplicitMpvOnlyContainer),
            isNetdiskContext, !isLiveRoomDetail,
+           store.storage.preferences().netdiskQuality != "4k_hdr",
            !hasRetriedNetdiskTranscodeForCurrentLoad,
            let line = currentActiveLine,
            line.episodes.indices.contains(currentEpIdx)

@@ -7762,6 +7762,55 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             sim_src,
         )
 
+    def test_mpv_es3_required_symbols_and_pause_frame_format(self) -> None:
+        bridge = (IOS_DIR / "Sources/MarcoNativeBridges/MMMpvNativeBridge.mm").read_text(encoding="utf-8")
+        loader = bridge.split("static void *MMMpvGetGLProcAddress", 1)[1].split("struct MMGuardedGLSymbol", 1)[0]
+        self.assertEqual(loader.count('"glBlitFramebuffer"'), 1)
+        self.assertIn('if (std::strcmp(name, "glBlitFramebuffer") == 0) return (void *)&glBlitFramebuffer;', loader)
+        self.assertIn("GL_RGBA16F : (int)GL_RGBA8", bridge)
+        draw = bridge.split("- (void)renderOnRenderQueueForce:(BOOL)force {", 1)[1]
+        self.assertLess(draw.index("setCurrentContext:_eaglContext"), draw.index("mpv_render_context_update("))
+        self.assertIn("!software &&", draw[:draw.index("mpv_render_context_update(")])
+        self.assertIn("MMVideoFrameSize(_sourceWidth, _sourceHeight, true)", bridge)
+        self.assertIn("MMVideoFrameSize(vw, vh, !target->_softwarePiPActive.load())", bridge)
+        for path in ["Features/Detail/SplitMiniPlayerViewController", "Player/CinemaPlayerViewController"]:
+            content = (IOS_DIR / f"Sources/MarcoMovieIOS/{path}.swift").read_text(encoding="utf-8")
+            self.assertIn('preferences().netdiskQuality != "4k_hdr"', content)
+
+    def test_mpv_4k_foreground_and_small_pip_frame_sizes(self) -> None:
+        import shutil
+        compiler = shutil.which("c++") or shutil.which("clang++") or shutil.which("cl")
+        if not compiler:
+            self.skipTest("C++ toolchain unavailable")
+        include = IOS_DIR / "Sources/MarcoNativeBridges"
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "sizes.cpp"
+            source.write_text("""
+#include "MMVideoFrameSize.hpp"
+#include <cassert>
+int main() {
+    auto check = [](int w, int h, bool foreground, int expectedW, int expectedH) {
+        auto size = MMVideoFrameSize(w, h, foreground);
+        assert(size.width == expectedW && size.height == expectedH);
+    };
+    check(3840, 2160, true, 3840, 2160);
+    check(3840, 1608, true, 3840, 1608);
+    check(2160, 3840, true, 2160, 3840);
+    check(4096, 2160, true, 4096, 2160);
+    check(1920, 1080, true, 1920, 1080);
+    check(7680, 4320, true, 3840, 2160);
+    check(3840, 2160, false, 852, 480);
+    assert(MMVideoPoolSize(3840, 2160, 6) == 3);
+    assert(MMVideoPoolSize(1920, 1080, 6) == 6);
+}
+""", encoding="utf-8")
+            if Path(compiler).stem.lower() == "cl":
+                args = ["/nologo", "/EHsc", f"/I{include}", source, "/Fe:sizes.exe"]
+            else:
+                args = ["-std=c++14", "-I", include, source, "-o", "sizes.exe"]
+            subprocess.run([compiler, *args], cwd=tmp, check=True)
+            subprocess.run([str(Path(tmp) / "sizes.exe")], cwd=tmp, check=True)
+
     def test_mpv_failed_surface_has_inline_software_output_and_no_false_login(self) -> None:
         bridge = (IOS_DIR / "Sources/MarcoNativeBridges/MMMpvNativeBridge.mm").read_text(encoding="utf-8")
         app = IOS_DIR / "Sources/MarcoMovieIOS"

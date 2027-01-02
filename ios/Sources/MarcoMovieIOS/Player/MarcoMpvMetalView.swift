@@ -208,6 +208,14 @@ public final class MarcoMpvMetalView: UIView {
         #endif
     }
 
+    static var renderDiagnostics: String {
+        #if canImport(MarcoNativeBridges)
+        return MMMpvNativeBridge.lastRenderDiagnostics()
+        #else
+        return lightSimulatorFallbackMessage
+        #endif
+    }
+
     public static let lightSimulatorFallbackMessage = "当前轻量构建未包含 MPV 播放内核"
 
     public weak var delegate: MarcoMpvMetalViewDelegate?

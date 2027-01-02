@@ -5711,6 +5711,7 @@ public final class CinemaPlayerViewController: UIViewController,
             || (currentEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentLine()?.name ?? "") } != nil)
         if isUnknownFormat || (playbackSession.mpvRendererUnavailable && playbackSession.isExplicitMpvOnlyContainer),
            isNetdiskContext,
+           storage.preferences().netdiskQuality != "4k_hdr",
            !hasRetriedNetdiskTranscodeForCurrentLoad,
            !context.demoPreviewMode,
            !context.isLive

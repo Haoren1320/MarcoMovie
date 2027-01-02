@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MMMpvNativeBridge : NSObject
 
 + (BOOL)isRuntimeAvailable;
+/// Current process only. No media names, URLs, account details or raw logs.
++ (NSString *)lastRenderDiagnostics NS_SWIFT_NAME(lastRenderDiagnostics());
 + (nullable NSString *)resolvedSystemSubtitleFontsDirectory;
 
 @property (nonatomic, readonly) BOOL isHalfFloatFboActive;
