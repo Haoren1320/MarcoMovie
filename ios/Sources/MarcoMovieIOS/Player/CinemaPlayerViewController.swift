@@ -231,6 +231,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var danmuSettings = DanmuSettings()
     private var cachedFongmiDanmuCandidates: [DanmuFongmiCandidate] = []
     private var activeFongmiCandidateUrl: String?
+    private var cachedScriptDanmuCandidates: [AiDanmuHuntCandidate] = []
+    private var activeScriptDanmuCandidateId: String?
     private var audioTracks: [MarcoMediaTrack] = []
     private var subtitleTracks: [MarcoMediaTrack] = []
     private var availableExternalSubtitles: [ExternalSubtitleTrack] = []
@@ -342,14 +344,9 @@ public final class CinemaPlayerViewController: UIViewController,
     private var preResignPlayingSnapshot: Bool?
     private var preResignPositionSnapshotMs: Int64 = 0
     private var isAppCurrentlyInBackground: Bool = false
-    private var foregroundRecoveryGraceUntil: CFTimeInterval = 0
     private var backgroundAutoReconnectAttempts: Int = 0
     private var lastAutoRecoveryStartedAt: CFTimeInterval = 0
-    private var wasPlayingBeforeBackground: Bool = false
-    private var backgroundEnteredPositionMs: Int64 = 0
-    private var needsFreshReopenOnNextPlay: Bool = false
     private var hasAttemptedFastDirectReopenAfterBackground: Bool = false
-    private var foregroundStallWatchdogWorkItem: DispatchWorkItem?
     private var postFirstFrameDeferredWorkItem: DispatchWorkItem?
     private var hasTriggeredFirstFrameDeferredLoads: Bool = false
     private var pendingDeferredDanmakuLoad: Bool = false
@@ -1549,9 +1546,10 @@ public final class CinemaPlayerViewController: UIViewController,
         let engineActuallyBuffering: Bool = (activeEngineMode == .avplayer)
             ? avEngine.state.isBuffering
             : mpvMetalView.isBuffering
-        isPlaying = engineActuallyPlaying
+        let deferredReopen = playbackSession.foregroundRecovery.reopenOnPlay
+        isPlaying = engineActuallyPlaying && !deferredReopen
         playbackSession.isPlaying = isPlaying
-        let liveBuffering = engineActuallyBuffering && !isPlaying
+        let liveBuffering = engineActuallyBuffering && !isPlaying && !deferredReopen
         playbackSession.isBuffering = liveBuffering
         mpvPipCoordinator.setActiveEngineMode(activeEngineMode)
         syncMpvPipPlaybackSnapshot()
@@ -2356,7 +2354,10 @@ public final class CinemaPlayerViewController: UIViewController,
         // 1. Danmaku view placement: strictly below 16:9 stage in Portrait Cinema,
         //    and strictly bounded inside `stageContainer` (`topCinemaPaneRect`) in Tabletop / Landscape.
         let targetDanmakuHost: UIView = isPortraitHorizontalStage ? portraitSubtitleDanmakuDeck : stageContainer
-        let targetDanmakuTop: CGFloat = isHudVisible ? (resolvedSnapshot.isDuoTabletop ? 58 : 88) : 12
+        let targetDanmakuTop: CGFloat = 12
+        danmakuView.topHudOcclusionInset = isPortraitHorizontalStage
+            ? 0
+            : (isHudVisible ? (resolvedSnapshot.isDuoTabletop ? 42 : 68) : 0)
         if danmakuView.superview !== targetDanmakuHost || danmakuConstraints.isEmpty {
             NSLayoutConstraint.deactivate(danmakuConstraints)
             danmakuConstraints.removeAll()
@@ -3166,7 +3167,8 @@ public final class CinemaPlayerViewController: UIViewController,
         progressSlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchDown), for: .touchDown)
         progressSlider.addTarget(self, action: #selector(handleScrubberValueChanged), for: .valueChanged)
-        progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside])
+        progressSlider.addTarget(self, action: #selector(cancelScrubberInteraction), for: .touchCancel)
         let scrubberTap = UITapGestureRecognizer(target: self, action: #selector(handleScrubberTapped(_:)))
         scrubberTap.cancelsTouchesInView = false
         progressSlider.addGestureRecognizer(scrubberTap)
@@ -4247,6 +4249,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 applyPlaybackRate(originalRate, persist: false)
             }
         }
+        if isScrubbing { cancelScrubberInteraction() }
         if panAxis != .undecided {
             panAxis = .undecided
             hideGestureHud()
@@ -4789,8 +4792,8 @@ public final class CinemaPlayerViewController: UIViewController,
             }
 
         case .ended, .cancelled, .failed:
-            if panAxis == .horizontalSeek {
-                if recognizer.state == .ended { learnOpening(from: panStartPositionMs, to: panTargetPositionMs) }
+            if panAxis == .horizontalSeek && recognizer.state == .ended {
+                learnOpening(from: panStartPositionMs, to: panTargetPositionMs)
                 seekToPosition(ms: panTargetPositionMs)
             }
             panAxis = .undecided
@@ -4853,6 +4856,7 @@ public final class CinemaPlayerViewController: UIViewController,
         preservingAttempts: Bool = false
     ) {
         if qualityPreferenceOverride == nil {
+            playbackSession.mpvRendererUnavailable = false
             playbackSession.routeMonitor.begin(
                 site: context.site, depot: context.activeDepotIdentifier, line: currentLine(),
                 index: currentLineIndex, enabled: canShowRouteReport,
@@ -4861,9 +4865,7 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             playbackSession.routeMonitor.recover()
         }
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
-        needsFreshReopenOnNextPlay = false
+        if !ensureProxiesHealthy { playbackSession.foregroundRecovery = .init() }
         resolveTask?.cancel()
         invalidateInFlightDanmuTasks()
         cancelPendingSubtitleSelection()
@@ -4906,6 +4908,8 @@ public final class CinemaPlayerViewController: UIViewController,
         currentResolvedDanmakuUrls = []
         cachedFongmiDanmuCandidates = []
         activeFongmiCandidateUrl = nil
+        cachedScriptDanmuCandidates = []
+        activeScriptDanmuCandidateId = nil
         danmakuView.clear()
         currentTrackSpec = MediaTrackSpec()
         playbackSession.activeTrackSpec = currentTrackSpec
@@ -5442,7 +5446,10 @@ public final class CinemaPlayerViewController: UIViewController,
             preferredMode: prefs.iosEngineMode,
             preferredToneMapping: hdrToneMapping,
             vocalLoudness: vocalLoudness,
-            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
+            mpvAvailable: playbackSession.canStartMpv
+        )
+        let requiresMpv = StreamQualityAutoRouter.isExplicitMpvOnlyContainer(
+            stream: streamProfile, magic: probeResult?.magicKind
         )
 
         let probedNeedsHlsWash = probeResult?.magicKind == .m3u8Playlist
@@ -5499,7 +5506,7 @@ public final class CinemaPlayerViewController: UIViewController,
                       let proxied = await registerFreshProxyWashURL(from: rawUpstream, headers: headers, allowInvalidCert: allowInvalidCert)
             {
                 finalPlayableURL = proxied
-            } else if MarcoMpvMetalView.isRuntimeAvailable,
+            } else if playbackSession.canStartMpv,
                       let unwrapped = unwrappedTargetForDirectOrMpv(forMpvEngine: true)
             {
                 effectiveTier = .mpvMetalHardware
@@ -5538,6 +5545,7 @@ public final class CinemaPlayerViewController: UIViewController,
             self.currentResolvedHeaders = headers
             self.currentResolvedDanmakuUrls = effectiveResolvedPlayback?.danmakuUrls ?? []
             self.currentResolutionBadge = badge
+            self.playbackSession.isExplicitMpvOnlyContainer = requiresMpv
             self.activeDecoderTier = chosenTier
             self.activeAdaptivePlan = chosenPlan
             self.fallbackEscalator = SilentFallbackEscalator(initialTier: chosenTier)
@@ -5561,6 +5569,11 @@ public final class CinemaPlayerViewController: UIViewController,
             )
 
             self.refreshMetadataLabels()
+            if self.playbackSession.mpvRendererUnavailable && requiresMpv {
+                self.setBufferingOverlay(visible: false, text: nil)
+                self.showPlaybackError("MPV 视频输出不可用，网盘未返回兼容的转码流，请切换线路")
+                return
+            }
             self.startPlayback(
                 on: chosenEngine,
                 url: chosenURL,
@@ -5696,8 +5709,9 @@ public final class CinemaPlayerViewController: UIViewController,
         let isNetdiskContext = activeRangeProxyResourceId != nil
             || currentLine()?.isNetdiskLine == true
             || (currentEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentLine()?.name ?? "") } != nil)
-        if isUnknownFormat,
+        if isUnknownFormat || (playbackSession.mpvRendererUnavailable && playbackSession.isExplicitMpvOnlyContainer),
            isNetdiskContext,
+           storage.preferences().netdiskQuality != "4k_hdr",
            !hasRetriedNetdiskTranscodeForCurrentLoad,
            !context.demoPreviewMode,
            !context.isLive
@@ -5709,6 +5723,11 @@ public final class CinemaPlayerViewController: UIViewController,
                 ensureProxiesHealthy: false,
                 qualityPreferenceOverride: "transcode"
             )
+            return
+        }
+        if playbackSession.mpvRendererUnavailable {
+            setBufferingOverlay(visible: false, text: nil)
+            showPlaybackError(reason)
             return
         }
         let candidateUrl = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5957,29 +5976,33 @@ public final class CinemaPlayerViewController: UIViewController,
         if playbackSession.isAnyPipActiveOrStarting { return }
         // Snapshot active playing state & timestamp BEFORE iOS AVPlayer auto-pauses on resign-active!
         if preResignPlayingSnapshot == nil {
-            preResignPlayingSnapshot = isPlaying || playbackSession.isPlaying || avEngine.state.isPlaying
+            preResignPlayingSnapshot = playbackSession.playbackRequested || isPlaying || playbackSession.isPlaying
             preResignPositionSnapshotMs = max(0, currentPositionMs)
         }
     }
 
     private func handleAppDidEnterBackground() {
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
         resetTransientInteractionState(keepActiveSpeedRate: false)
-        guard !isDismissing, !context.demoPreviewMode else { return }
+        guard !isDismissing, !isReturningToMiniPortrait, !context.demoPreviewMode else { return }
+        playbackSession.foregroundRecovery.awaitingProxyCheck = false
         if playbackSession.isAnyPipActiveOrStarting {
             return
         }
-        // When automatic inline PiP is enabled on libmpv, AVKit transitions into PiP asynchronously
-        // right around didEnterBackground; avoid marking the session suspended while auto-PiP is arming.
-        if activeEngineMode == .mpv && mpvPipCoordinator.canAutoStartInlinePiP && mpvPipCoordinator.isPipPossible {
-            return
-        }
+        // "Possible" does not mean PiP actually started. Save the intent even
+        // when AVKit can auto-start and defer ownership to an active PiP.
+        playbackSession.foregroundRecovery.awaitingProxyCheck = true
         isAppCurrentlyInBackground = true
         backgroundAutoReconnectAttempts = 0
         hasAttemptedFastDirectReopenAfterBackground = false
-        wasPlayingBeforeBackground = (preResignPlayingSnapshot ?? false) || isPlaying || playbackSession.isPlaying
-        backgroundEnteredPositionMs = max(0, max(currentPositionMs, preResignPositionSnapshotMs))
+        playbackSession.foregroundRecovery.resumeRequested = preResignPlayingSnapshot ?? (playbackSession.playbackRequested || isPlaying || playbackSession.isPlaying)
+        let snapshot = preResignPlayingSnapshot == nil ? 0 : preResignPositionSnapshotMs
+        playbackSession.foregroundRecovery.positionMs = max(0, max(currentPositionMs, snapshot))
+        // Mark a paused network stream *before* the async listener health callback.
+        // The port may survive while its upstream socket and mpv demuxer do not.
+        if !playbackSession.foregroundRecovery.resumeRequested, playbackSession.loadedStreamKey != nil,
+           currentResolvedURL?.isFileURL != true || activeOfflineHlsLease != nil {
+            playbackSession.foregroundRecovery.reopenOnPlay = true
+        }
         preResignPlayingSnapshot = nil
         // Proactively pause AVPlayer when PiP is inactive so mediaserverd stops reading from
         // suspended 127.0.0.1 loopback proxy sockets (`AV 洗流` / Netdisk Range Proxy) in background.
@@ -5994,7 +6017,7 @@ public final class CinemaPlayerViewController: UIViewController,
         if isAppCurrentlyInBackground {
             isAppCurrentlyInBackground = false
             // Cover full pre-background RAM buffer drain (up to 30s+) before demuxer touches suspended TCP sockets.
-            foregroundRecoveryGraceUntil = CACurrentMediaTime() + 35.0
+            playbackSession.foregroundRecovery.graceUntil = CACurrentMediaTime() + 35.0
             if !errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil {
                 errorOverlaySurface.isHidden = true
             }
@@ -6022,14 +6045,16 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func handleAppDidRecoverFromBackground(_ note: Notification) {
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        guard !isDismissing, !isReturningToMiniPortrait, playbackSession.foregroundRecovery.awaitingProxyCheck else { return }
+        playbackSession.foregroundRecovery.awaitingProxyCheck = false
         isAppCurrentlyInBackground = false
-        foregroundRecoveryGraceUntil = max(foregroundRecoveryGraceUntil, CACurrentMediaTime() + 35.0)
+        playbackSession.foregroundRecovery.graceUntil = max(playbackSession.foregroundRecovery.graceUntil, CACurrentMediaTime() + 35.0)
 
         guard !isDismissing,
               !context.demoPreviewMode,
               !playbackSession.isAnyPipActiveOrStarting,
+              playbackSession.loadedStreamKey != nil,
+              pendingNetdiskAuthIssue == nil,
               isViewLoaded,
               view.window != nil
         else {
@@ -6044,7 +6069,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let catpawRebound = (info["catpawRebound"] as? Bool) ?? false
         let pythonRebound = (info["pythonRebound"] as? Bool) ?? false
 
-        let resumePosMs: Int64 = context.isLive ? 0 : max(currentPositionMs, backgroundEnteredPositionMs)
+        let resumePosMs: Int64 = context.isLive ? 0 : max(currentPositionMs, playbackSession.foregroundRecovery.positionMs)
         let resolvedUrl = currentResolvedURL
         let isLocalPlainFile = (resolvedUrl?.isFileURL == true) && (activeOfflineHlsLease == nil)
         let isLoopbackUrl = resolvedUrl.map { LoopbackTcpListener.isLoopbackHostString($0.host) } ?? false
@@ -6066,52 +6091,31 @@ public final class CinemaPlayerViewController: UIViewController,
             || headerProxyDead
             || rangeProxyDead
             || otherLoopbackDead
-            || needsFreshReopenOnNextPlay
+            || playbackSession.foregroundRecovery.reopenOnPlay
             || (!isLocalPlainFile && bgDuration >= instantRamResumeLimit)
             || (!errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil)
 
         if streamConnectionLikelyStale {
-            if wasPlayingBeforeBackground || (!errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil) {
+            if playbackSession.foregroundRecovery.resumeRequested {
                 errorOverlaySurface.isHidden = true
-                if CACurrentMediaTime() - lastAutoRecoveryStartedAt >= 0.8 {
-                    recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
-                }
+                recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
             } else {
                 // User had explicitly paused before backgrounding: keep error popup hidden and reopen cleanly on next Play tap.
                 errorOverlaySurface.isHidden = true
-                needsFreshReopenOnNextPlay = true
-                backgroundEnteredPositionMs = resumePosMs
+                playbackSession.foregroundRecovery.reopenOnPlay = true
+                playbackSession.foregroundRecovery.positionMs = resumePosMs
                 currentPositionMs = resumePosMs
             }
             return
         }
 
-        // Instant 0ms RAM-buffer resume with a fast 1.8s progress watchdog so any half-open TCP demuxer
-        // stall immediately fast-reopens the resolved URL without spider delay.
-        if wasPlayingBeforeBackground {
-            if !isPlaying {
-                playPlayback()
-            } else if activeEngineMode == .mpv {
-                mpvMetalView.requestRender()
-            }
-            let baselinePosMs = max(currentPositionMs, resumePosMs)
-            let watchdog = DispatchWorkItem { [weak self] in
-                guard let self = self,
-                      !self.isDismissing,
-                      self.isViewLoaded,
-                      self.view.window != nil,
-                      self.isPlaying,
-                      !self.context.demoPreviewMode,
-                      !self.playbackSession.isAnyPipActiveOrStarting
-                else { return }
-                let progressedMs = abs(self.currentPositionMs - baselinePosMs)
-                let stillStalled = (progressedMs < 200) && (self.isBuffering || !self.playbackSession.isStreamLoaded || !self.errorOverlaySurface.isHidden)
-                if stillStalled || (!self.context.isLive && progressedMs < 200) {
-                    self.recoverStreamAfterBackgroundStall(resumePositionMs: max(self.currentPositionMs, baselinePosMs))
-                }
-            }
-            foregroundStallWatchdogWorkItem = watchdog
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: watchdog)
+        // Both engines now check real progress on Play, including a manual
+        // Play minutes after resuming a paused session. A stalled engine will
+        // report isPlaying == false and still needs its recovery deadline.
+        if playbackSession.foregroundRecovery.resumeRequested && !playbackSession.playbackRequested {
+            playPlayback()
+        } else if activeEngineMode == .mpv {
+            mpvMetalView.requestRender()
         }
     }
 
@@ -6125,25 +6129,25 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         let now = CACurrentMediaTime()
         let inLifecycleWindow = isAppCurrentlyInBackground
-            || (now < foregroundRecoveryGraceUntil)
-            || needsFreshReopenOnNextPlay
+            || (now < playbackSession.foregroundRecovery.graceUntil)
+            || playbackSession.foregroundRecovery.reopenOnPlay
         guard inLifecycleWindow else { return false }
 
         let savedPosMs: Int64 = context.isLive
             ? 0
-            : max(0, max(currentPositionMs, max(positionMs, backgroundEnteredPositionMs)))
-        backgroundEnteredPositionMs = max(backgroundEnteredPositionMs, savedPosMs)
+            : max(0, max(currentPositionMs, max(positionMs, playbackSession.foregroundRecovery.positionMs)))
+        playbackSession.foregroundRecovery.positionMs = max(playbackSession.foregroundRecovery.positionMs, savedPosMs)
         currentPositionMs = savedPosMs
 
         if isAppCurrentlyInBackground {
-            needsFreshReopenOnNextPlay = true
+            playbackSession.foregroundRecovery.reopenOnPlay = true
             errorOverlaySurface.isHidden = true
             setBufferingOverlay(visible: false, text: nil)
             return true
         }
 
-        if !wasPlayingBeforeBackground {
-            needsFreshReopenOnNextPlay = true
+        if !playbackSession.foregroundRecovery.resumeRequested {
+            playbackSession.foregroundRecovery.reopenOnPlay = true
             errorOverlaySurface.isHidden = true
             setBufferingOverlay(visible: false, text: nil)
             isPlaying = false
@@ -6151,12 +6155,12 @@ public final class CinemaPlayerViewController: UIViewController,
             return true
         }
 
-        guard backgroundAutoReconnectAttempts < 2 else { return false }
+        // Never swallow a new decoder failure without actually scheduling a
+        // recovery. An immediate second failure uses the regular fallback.
+        guard backgroundAutoReconnectAttempts < 2, now - lastAutoRecoveryStartedAt >= 0.4 else { return false }
         backgroundAutoReconnectAttempts += 1
         errorOverlaySurface.isHidden = true
-        if now - lastAutoRecoveryStartedAt >= 0.4 {
-            recoverStreamAfterBackgroundStall(resumePositionMs: savedPosMs)
-        }
+        recoverStreamAfterBackgroundStall(resumePositionMs: savedPosMs)
         return true
     }
 
@@ -6243,6 +6247,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 ?? currentEpisode()?.allowInvalidCert
                 ?? false
             let targetEngine = activeEngineMode
+            let generation = playbackSession.transitionStartedAt
             setBufferingOverlay(visible: true, text: "正在极速恢复连接...")
             resolveTask?.cancel()
             resolveTask = Task { [weak self] in
@@ -6255,7 +6260,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     allowInvalidCert: allowCert
                 ) {
                     await MainActor.run {
-                        guard !self.isDismissing else { return }
+                        guard !Task.isCancelled, !self.isDismissing, !self.isReturningToMiniPortrait,
+                              self.playbackSession.transitionStartedAt == generation else { return }
                         self.currentResolvedURL = freshProxyUrl
                         self.startPlayback(
                             on: targetEngine,
@@ -6266,7 +6272,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     }
                 } else {
                     await MainActor.run {
-                        guard !self.isDismissing else { return }
+                        guard !Task.isCancelled, !self.isDismissing, !self.isReturningToMiniPortrait,
+                              self.playbackSession.transitionStartedAt == generation else { return }
                         self.openCurrentEpisode(
                             startPositionMs: safePosMs,
                             bypassPrewarmer: true,
@@ -6290,9 +6297,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func recoverStreamAfterBackgroundStall(resumePositionMs: Int64) {
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
-        needsFreshReopenOnNextPlay = false
+        playbackSession.foregroundRecovery.awaitingProxyCheck = false
+        playbackSession.foregroundRecovery.reopenOnPlay = false
         lastAutoRecoveryStartedAt = CACurrentMediaTime()
         errorOverlaySurface.isHidden = true
         let safePosMs = context.isLive ? 0 : max(0, resumePositionMs)
@@ -6659,7 +6665,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         guard var escalator = fallbackEscalator,
               let step = escalator.escalateAfterFailure(
-                  mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
+                  mpvAvailable: playbackSession.canStartMpv,
                   allowProxyWash: allowProxyWash
               )
         else {
@@ -6695,7 +6701,7 @@ public final class CinemaPlayerViewController: UIViewController,
                             headers: headersCopy,
                             startPositionMs: carryPosMs
                         )
-                    } else if MarcoMpvMetalView.isRuntimeAvailable,
+                    } else if self.playbackSession.canStartMpv,
                               let unwrapped = self.unwrappedTargetForDirectOrMpv(forMpvEngine: true)
                     {
                         self.activeDecoderTier = .mpvMetalHardware
@@ -7042,9 +7048,15 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func playPlayback() {
-        if needsFreshReopenOnNextPlay && !context.demoPreviewMode {
-            let resumeMs = context.isLive ? 0 : max(currentPositionMs, backgroundEnteredPositionMs)
-            recoverStreamAfterBackgroundStall(resumePositionMs: resumeMs)
+        playbackSession.foregroundRecovery.resumeRequested = true
+        if playbackSession.foregroundRecovery.reopenOnPlay && !context.demoPreviewMode {
+            let resumeMs = context.isLive ? 0 : max(currentPositionMs, playbackSession.foregroundRecovery.positionMs)
+            playbackSession.foregroundRecovery = .init()
+            playbackSession.foregroundRecovery.resumeRequested = true
+            PlaybackStreamPrewarmer.shared.invalidateAll()
+            if activeEngineMode == .mpv { mpvMetalView.resetEngineForRecovery() }
+            lastAutoRecoveryStartedAt = CACurrentMediaTime()
+            openCurrentEpisode(startPositionMs: resumeMs, bypassPrewarmer: true, ensureProxiesHealthy: true)
             return
         }
         if context.demoPreviewMode {
@@ -7063,8 +7075,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func pausePlayback() {
         playbackSession.routeMonitor.interrupt()
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        playbackSession.foregroundRecovery.resumeRequested = false
+        playbackSession.isPlaying = false
+        preResignPlayingSnapshot = nil
         isPlaying = false
         syncPlayPauseButtons(playing: false)
         if context.demoPreviewMode {
@@ -7080,7 +7093,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func togglePlayPause() {
-        if isPlaying {
+        if isPlaying && !playbackSession.foregroundRecovery.reopenOnPlay {
             pausePlayback()
         } else {
             playPlayback()
@@ -7094,9 +7107,10 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !context.isLive else { return }
         let clamped = currentDurationMs > 0 ? min(max(0, targetMs), currentDurationMs) : max(0, targetMs)
         currentPositionMs = clamped
-        backgroundEnteredPositionMs = clamped
-        if needsFreshReopenOnNextPlay && !context.demoPreviewMode {
-            recoverStreamAfterBackgroundStall(resumePositionMs: clamped)
+        playbackSession.currentPositionMs = clamped
+        playbackSession.foregroundRecovery.positionMs = clamped
+        if playbackSession.foregroundRecovery.reopenOnPlay && !context.demoPreviewMode {
+            if playbackSession.foregroundRecovery.resumeRequested { recoverStreamAfterBackgroundStall(resumePositionMs: clamped) }
             updateScrubberUI()
             scheduleHudAutoHide()
             return
@@ -7110,7 +7124,7 @@ public final class CinemaPlayerViewController: UIViewController,
             syncMpvPipPlaybackSnapshot()
         }
         playbackSession.reportEmbyProgress(positionMs: clamped, isPaused: !isPlaying, eventName: "Seek", force: true)
-        danmakuView.updatePlaybackTime(ms: clamped, isPlaying: isPlaying)
+        danmakuView.handleSeek(toMs: clamped, isPlaying: isPlaying)
         updateScrubberUI()
         scheduleHudAutoHide()
     }
@@ -7219,7 +7233,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func handleUnifiedPositionUpdate(positionMs: Int64, durationMs: Int64, bufferedMs: Int64) {
         if !context.demoPreviewMode {
-            guard playbackSession.loadedStreamKey != nil else { return }
+            // Late ticks from a suspended connection must not undo a paused seek.
+            guard playbackSession.loadedStreamKey != nil, !playbackSession.foregroundRecovery.reopenOnPlay else { return }
             if !playbackSession.isStreamLoaded && positionMs < currentPositionMs { return }
         }
         currentPositionMs = max(0, positionMs)
@@ -7585,6 +7600,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let line = currentLine()
         let ep = currentEpisode()
         let item = MarcoSharedPlaybackSession.historyItem(site: site, video: context.video, line: line, ep: ep,
+                                                         depotIdentifier: context.activeDepotIdentifier,
                                                          currentEpisodeIndex: currentEpisodeIndex,
                                                          currentPositionMs: currentPositionMs, currentDurationMs: currentDurationMs)
         storage.upsertWatchHistory(item)
@@ -7701,6 +7717,10 @@ public final class CinemaPlayerViewController: UIViewController,
         let totalEpisodes = currentLine()?.episodes.count ?? 1
         let videoHeaders = currentResolvedHeaders
         let title = context.video.title
+        let year = context.video.year
+        let isPrivate = context.isPrivate || AppStateStore.shared.isPrivacySpaceUnlocked || (context.site?.isEffectivelyPrivate ?? false)
+        let aiService = AppStateStore.shared.aiService
+        let canUseBuiltInScripts = !isPrivate && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let badge = EpisodeScraperService.parseEpisodeBadges(name: episodeLabel)
         let epNum = badge.episodeNumber ?? (currentEpisodeIndex + 1)
         let durationSec = Int(max(0, currentDurationMs / 1000))
@@ -7714,9 +7734,9 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
 
-        guard !sourceCandidates.isEmpty || !effectiveServerOrigins.isEmpty else {
+        guard !sourceCandidates.isEmpty || !effectiveServerOrigins.isEmpty || canUseBuiltInScripts else {
             if userInitiated {
-                showToast("未配置弹幕网关，可在弹幕菜单接入 danmu_api 或开启 AI 智能找弹幕")
+                showToast(isPrivate ? "隐私空间已硬性禁用外部弹幕联网检索" : "未配置弹幕网关，可在弹幕菜单接入 danmu_api 或开启 AI 智能找弹幕")
             }
             return
         }
@@ -7988,6 +8008,66 @@ public final class CinemaPlayerViewController: UIViewController,
                             }
                             return
                         }
+                    }
+                }
+            }
+
+            // Priority 3: Built-in multi-platform QuickJS danmaku scripts (Tencent / iQiyi / MangoTV / Bilibili)
+            if canUseBuiltInScripts && !Task.isCancelled {
+                let liveDurationSec = await MainActor.run { [weak self] in
+                    Int(max(0, (self?.currentDurationMs ?? 0) / 1000))
+                }
+                let effectiveDurationSec = liveDurationSec > 0 ? liveDurationSec : durationSec
+                let hunter = AiSmartDanmuHunterService(
+                    aiService: aiService,
+                    danmuService: self.danmuService
+                )
+                if let scriptResult = try? await hunter.huntAndMountWithBuiltInScriptsOnly(
+                    rawTitle: title,
+                    episodeIndex: epNum,
+                    episodeName: episodeLabel,
+                    year: year,
+                    videoDurationSeconds: effectiveDurationSec,
+                    settings: settings,
+                    isPrivateSpace: isPrivate
+                ), !Task.isCancelled {
+                    if !scriptResult.candidates.isEmpty {
+                        await MainActor.run { [weak self] in
+                            guard let self = self,
+                                  !Task.isCancelled,
+                                  !self.isDismissing,
+                                  self.danmuLoadGeneration == expectedDanmuGeneration
+                            else { return }
+                            self.cachedScriptDanmuCandidates = scriptResult.candidates
+                            self.activeScriptDanmuCandidateId = scriptResult.selectedCandidate?.id
+                            self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                        }
+                    }
+                    if !scriptResult.comments.isEmpty {
+                        let prepared = await Self.prepareDanmuCommentsOffMain(
+                            scriptResult.comments,
+                            blockRules: settings.blockRules
+                        )
+                        if Task.isCancelled { return }
+                        await MainActor.run { [weak self] in
+                            guard let self = self,
+                                  !Task.isCancelled,
+                                  !self.isDismissing,
+                                  self.danmuLoadGeneration == expectedDanmuGeneration,
+                                  self.danmuSettings.enabled,
+                                  self.danmakuView.isDanmakuEnabled
+                            else { return }
+                            self.danmakuView.applySettings(self.danmuSettings)
+                            self.danmakuView.loadPrepared(comments: prepared)
+                            self.danmakuView.setPaused(!self.isPlaying)
+                            self.danmakuView.updatePlaybackTime(
+                                ms: self.currentPositionMs,
+                                isPlaying: self.isPlaying,
+                                playbackRate: self.currentRate
+                            )
+                            self.showToast(scriptResult.sourceSummary)
+                        }
+                        return
                     }
                 }
             }
@@ -8883,24 +8963,43 @@ public final class CinemaPlayerViewController: UIViewController,
             self?.handleDanmakuToggleTapped()
         }
         var danmuChildren: [UIMenuElement] = [toggleAction]
+        let isEffectivelyPrivate = context.isPrivate || AppStateStore.shared.isPrivacySpaceUnlocked || (context.site?.isEffectivelyPrivate ?? false)
         if !context.isLive && !context.demoPreviewMode {
-            if hasSourceDanmaku || hasDanmuApi {
-                let reloadAction = UIAction(
-                    title: hasSourceDanmaku ? "重新匹配并加载弹幕" : "从聚合网关重新匹配弹幕",
-                    image: MarcoSymbols.image("arrow.clockwise", pointSize: 14)
-                ) { [weak self] _ in
-                    guard let self = self else { return }
-                    if !self.danmakuView.isDanmakuEnabled {
-                        self.danmakuView.isDanmakuEnabled = true
-                        self.danmuSettings.enabled = true
-                        self.storage.saveDanmuSettings(self.danmuSettings)
-                        self.refreshDanmakuButtonAppearance()
-                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
-                    }
-                    self.showToast("正在匹配并拉取弹幕…")
-                    self.fetchDanmakuForCurrentEpisode(userInitiated: true)
+            let reloadAction = UIAction(
+                title: (hasSourceDanmaku || isEffectivelyPrivate)
+                    ? "重新匹配并加载弹幕"
+                    : (hasDanmuApi ? "从聚合网关重新匹配弹幕" : "从内置多平台脚本重新匹配弹幕"),
+                image: MarcoSymbols.image("arrow.clockwise", pointSize: 14)
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                if !self.danmakuView.isDanmakuEnabled {
+                    self.danmakuView.isDanmakuEnabled = true
+                    self.danmuSettings.enabled = true
+                    self.storage.saveDanmuSettings(self.danmuSettings)
+                    self.refreshDanmakuButtonAppearance()
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                 }
-                danmuChildren.append(reloadAction)
+                self.showToast("正在匹配并拉取弹幕…")
+                self.fetchDanmakuForCurrentEpisode(userInitiated: true)
+            }
+            danmuChildren.append(reloadAction)
+            if !isEffectivelyPrivate && !cachedScriptDanmuCandidates.isEmpty {
+                let scriptActions = cachedScriptDanmuCandidates.prefix(16).map { cand in
+                    let epPart = cand.episodeTitle.isEmpty ? "" : " · \(cand.episodeTitle)"
+                    return UIAction(
+                        title: "[\(cand.sourceKind.labelZh)] \(cand.animeTitle)\(epPart)",
+                        image: MarcoSymbols.image("bolt.horizontal.circle", pointSize: 13),
+                        state: activeScriptDanmuCandidateId == cand.id ? .on : .off
+                    ) { [weak self] _ in
+                        self?.selectBuiltInScriptDanmuCandidate(cand)
+                    }
+                }
+                let scriptMenu = UIMenu(
+                    title: "切换内置脚本弹幕源（\(cachedScriptDanmuCandidates.count)）",
+                    image: MarcoSymbols.image("bolt.horizontal.circle", pointSize: 14),
+                    children: scriptActions
+                )
+                danmuChildren.append(scriptMenu)
             }
             if !cachedFongmiDanmuCandidates.isEmpty {
                 let platformActions = cachedFongmiDanmuCandidates.prefix(16).map { cand in
@@ -12025,13 +12124,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func triggerAiSmartDanmuHunt() {
         guard !context.isLive else { return }
-        if context.isPrivate {
+        let isPrivate = context.isPrivate || AppStateStore.shared.isPrivacySpaceUnlocked || (context.site?.isEffectivelyPrivate ?? false)
+        if isPrivate {
             showToast("隐私空间已硬性禁用外部 AI 联网请求")
-            return
-        }
-        guard AppStateStore.shared.isAiLabUnlocked else {
-            pendingAiQuickAction = .huntAndMountDanmu
-            promptAiLabPasscodeInPlayer(pendingAction: .huntAndMountDanmu)
             return
         }
         let title = context.video.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12040,16 +12135,17 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
 
+        let isLabUnlocked = AppStateStore.shared.isAiLabUnlocked
         let expectedDanmuGeneration = invalidateInFlightDanmuTasks()
-        showToast("AI 智能弹幕猎手正在搜索弹幕…")
+        showToast(isLabUnlocked ? "AI + 内置多平台脚本正在搜索弹幕…" : "内置多平台脚本正在搜索弹幕…")
 
         let epName = currentEpisode()?.name ?? ""
         let epBadge = EpisodeScraperService.parseEpisodeBadges(name: epName)
         let epIndex = epBadge.episodeNumber ?? (currentEpisodeIndex + 1)
         let year = context.video.year
+        let durationSec = Int(max(0, currentDurationMs / 1000))
         self.danmuSettings = storage.danmuSettings()
         let settings = danmuSettings
-        let isPrivate = context.isPrivate
         let hunter = AiSmartDanmuHunterService(
             aiService: AppStateStore.shared.aiService,
             danmuService: danmuService
@@ -12058,15 +12154,29 @@ public final class CinemaPlayerViewController: UIViewController,
         aiDanmuHuntTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let result = try await hunter.huntAndMountComments(
-                    rawTitle: title,
-                    episodeIndex: epIndex,
-                    episodeName: epName,
-                    year: year,
-                    settings: settings,
-                    includePublicFallback: true,
-                    isPrivateSpace: isPrivate
-                )
+                let result: AiDanmuHuntResult
+                if isLabUnlocked {
+                    result = try await hunter.huntAndMountComments(
+                        rawTitle: title,
+                        episodeIndex: epIndex,
+                        episodeName: epName,
+                        year: year,
+                        videoDurationSeconds: durationSec,
+                        settings: settings,
+                        includePublicFallback: true,
+                        isPrivateSpace: isPrivate
+                    )
+                } else {
+                    result = try await hunter.huntAndMountWithBuiltInScriptsOnly(
+                        rawTitle: title,
+                        episodeIndex: epIndex,
+                        episodeName: epName,
+                        year: year,
+                        videoDurationSeconds: durationSec,
+                        settings: settings,
+                        isPrivateSpace: isPrivate
+                    )
+                }
                 guard !Task.isCancelled else { return }
                 let prepared = await Self.prepareDanmuCommentsOffMain(
                     result.comments,
@@ -12079,6 +12189,11 @@ public final class CinemaPlayerViewController: UIViewController,
                           !self.isDismissing,
                           self.danmuLoadGeneration == expectedDanmuGeneration
                     else { return }
+                    if !result.candidates.isEmpty {
+                        self.cachedScriptDanmuCandidates = result.candidates
+                        self.activeScriptDanmuCandidateId = result.selectedCandidate?.id
+                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    }
                     if !result.comments.isEmpty {
                         if !self.danmakuView.isDanmakuEnabled {
                             self.danmakuView.isDanmakuEnabled = true
@@ -12112,7 +12227,74 @@ public final class CinemaPlayerViewController: UIViewController,
                           self.danmuLoadGeneration == expectedDanmuGeneration
                     else { return }
                     MarcoHaptics.error()
-                    self.showToast("AI 找弹幕失败：\(AiService.redactSecret(error.localizedDescription))")
+                    self.showToast("找弹幕失败：\(AiService.redactSecret(error.localizedDescription))")
+                }
+            }
+        }
+    }
+
+    private func selectBuiltInScriptDanmuCandidate(_ candidate: AiDanmuHuntCandidate) {
+        let isPrivate = context.isPrivate || AppStateStore.shared.isPrivacySpaceUnlocked || (context.site?.isEffectivelyPrivate ?? false)
+        guard !context.isLive, !isPrivate else { return }
+        let expectedDanmuGeneration = invalidateInFlightDanmuTasks()
+        showToast("正在加载 \(candidate.sourceKind.labelZh) 弹幕…")
+        let durationSec = Int(max(0, currentDurationMs / 1000))
+        self.danmuSettings = storage.danmuSettings()
+        let settings = danmuSettings
+        let hunter = AiSmartDanmuHunterService(
+            aiService: AppStateStore.shared.aiService,
+            danmuService: danmuService
+        )
+
+        aiDanmuHuntTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let comments = try await hunter.fetchCommentsForManualSelection(
+                    candidate: candidate,
+                    videoDurationSeconds: durationSec,
+                    settings: settings,
+                    isPrivateSpace: isPrivate
+                )
+                guard !Task.isCancelled else { return }
+                let prepared = await Self.prepareDanmuCommentsOffMain(
+                    comments,
+                    blockRules: settings.blockRules
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self,
+                          !Task.isCancelled,
+                          !self.isDismissing,
+                          self.danmuLoadGeneration == expectedDanmuGeneration
+                    else { return }
+                    guard !comments.isEmpty else {
+                        self.showToast("该弹幕源未返回有效弹幕")
+                        return
+                    }
+                    self.activeScriptDanmuCandidateId = candidate.id
+                    if !self.danmakuView.isDanmakuEnabled {
+                        self.danmakuView.isDanmakuEnabled = true
+                        self.danmuSettings.enabled = true
+                        self.storage.saveDanmuSettings(self.danmuSettings)
+                        self.refreshDanmakuButtonAppearance()
+                    }
+                    self.danmakuView.applySettings(self.danmuSettings)
+                    self.danmakuView.loadPrepared(comments: prepared)
+                    self.danmakuView.setPaused(!self.isPlaying)
+                    self.danmakuView.updatePlaybackTime(
+                        ms: self.currentPositionMs,
+                        isPlaying: self.isPlaying,
+                        playbackRate: self.currentRate
+                    )
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    MarcoHaptics.success()
+                    self.showToast("已切换至\(candidate.sourceKind.labelZh)（\(comments.count) 条）")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.showToast("切换弹幕源失败：\(AiService.redactSecret(error.localizedDescription))")
                 }
             }
         }
@@ -13871,7 +14053,17 @@ public final class CinemaPlayerViewController: UIViewController,
         updateScrubberPreviewOverlay(targetMs: targetMs)
     }
 
+    @objc private func cancelScrubberInteraction() {
+        guard isScrubbing else { return }
+        isScrubbing = false
+        scrubThumbHaloView.isHidden = true
+        scrubPreviewBubble.isHidden = true
+        setScrubberTrackExpanded(false, animated: false)
+        updateScrubberUI()
+    }
+
     @objc private func handleScrubberTouchUp() {
+        guard isScrubbing else { return }
         isScrubbing = false
         setScrubberTrackExpanded(false, animated: true)
         updateScrubberVisualTracks()
@@ -13961,7 +14153,8 @@ public final class CinemaPlayerViewController: UIViewController,
             effectiveSize: view.bounds.size
         )
         if !isPortraitHorizontalStage {
-            let targetDanmakuTop: CGFloat = isTabletop ? 12 : (effectiveHudVisible ? 88 : 12)
+            danmakuView.topHudOcclusionInset = effectiveHudVisible ? (isTabletop ? 42 : 68) : 0
+            let targetDanmakuTop: CGFloat = 12
             if let danmakuTop = danmakuTopConstraint, abs(danmakuTop.constant - targetDanmakuTop) > 0.5 {
                 danmakuTop.constant = targetDanmakuTop
                 if !danmakuView.isHidden {
@@ -15159,7 +15352,9 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !isDismissing, !isReturningToMiniPortrait, activeEngineMode == .mpv,
               view === mpvMetalView, playbackSession.loadedStreamKey != nil,
               let url = currentResolvedURL, errorOverlaySurface.isHidden else { return }
-        let position = context.isLive ? 0 : max(currentPositionMs, view.currentPositionMs)
+        // The controller may still hold the old, later timestamp after a
+        // backward seek. The engine tracks the last requested / admitted time.
+        let position = context.isLive ? 0 : max(0, view.currentPositionMs)
         if !context.isLive && !playbackSession.routeMonitor.recover(reopeningVideo: true) {
             mpvMetalView(view, onError: "画面恢复后再次停滞")
             return
@@ -15357,16 +15552,18 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
-        activeDecoderTier = .avPlayerHardware
-        if let unwrapped = unwrappedTargetForDirectOrMpv() {
-            currentResolvedURL = unwrapped.url
-            startPlayback(
-                on: .avplayer,
-                url: unwrapped.url,
-                headers: unwrapped.headers,
-                startPositionMs: currentPositionMs
-            )
+        guard view === mpvMetalView, activeEngineMode == .mpv, !isDismissing,
+              !isReturningToMiniPortrait else { return }
+        playbackSession.mpvRendererUnavailable = true
+        let triedAV = fallbackEscalator?.attemptedTiers.contains { $0.engineMode == .avplayer } == true
+        guard !triedAV, !playbackSession.isExplicitMpvOnlyContainer, let url = currentResolvedURL else {
+            attemptLateSniffOrShowError(reason: reason)
+            return
         }
+        // Keep the resolved URL, including any local proxy lease and required headers.
+        activeDecoderTier = .avPlayerHardware
+        fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
+        startPlayback(on: .avplayer, url: url, headers: currentResolvedHeaders, startPositionMs: currentPositionMs)
     }
 
     // MARK: - MarcoMpvPiPCoordinatorDelegate
@@ -15480,8 +15677,6 @@ public final class CinemaPlayerViewController: UIViewController,
         cancelHudAutoHide()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
         postFirstFrameDeferredWorkItem?.cancel()
         postFirstFrameDeferredWorkItem = nil
         pendingPortraitReturnFallbackWorkItem?.cancel()
@@ -15590,11 +15785,11 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     public var wasPlayingBeforeBackgroundForTesting: Bool {
-        wasPlayingBeforeBackground
+        playbackSession.foregroundRecovery.resumeRequested
     }
 
     public var preservedBackgroundResumePositionMsForTesting: Int64 {
-        max(currentPositionMs, backgroundEnteredPositionMs)
+        max(currentPositionMs, playbackSession.foregroundRecovery.positionMs)
     }
 
     /// Simulates the real-device sequence: active playback at `positionMs` -> `willResignActive` ->

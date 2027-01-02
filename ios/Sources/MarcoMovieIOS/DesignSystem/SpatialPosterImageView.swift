@@ -52,16 +52,34 @@ private enum PosterMatte {
         let alpha = mask.applyingFilter("CIMaskToAlpha")
         return context.createCGImage(alpha, from: mask.extent)
     }
+
+    static func enqueue(
+        _ source: CGImage,
+        completion: @escaping @Sendable (CGImage?) -> Void
+    ) -> Operation {
+        let operation = BlockOperation()
+        operation.addExecutionBlock { [weak operation] in
+            guard operation?.isCancelled == false else { return }
+            let matte = autoreleasepool { make(source) }
+            guard operation?.isCancelled == false else { return }
+            completion(matte)
+        }
+        queue.addOperation(operation)
+        return operation
+    }
 }
 
 @MainActor
 final class SpatialPosterImageView: UIImageView {
     private var base = CATransform3DIdentity
     private var tilt: CGPoint = .zero
-    private var pending: BlockOperation?
+    private var pending: Operation?
     private var attempted = false
     private var subject: CALayer?
     private var generation: UInt64 = 0
+
+    var hasPreparedSubjectForTesting: Bool { subject != nil }
+    var hasAttemptedMatteForTesting: Bool { attempted }
 
     override var image: UIImage? {
         didSet {
@@ -93,10 +111,7 @@ final class SpatialPosterImageView: UIImageView {
               let source = image.cgImage, min(source.width, source.height) >= 200 else { return }
         attempted = true
         let ticket = generation
-        let operation = BlockOperation()
-        operation.addExecutionBlock { [weak operation, weak self] in
-            guard operation?.isCancelled == false else { return }
-            let matte = autoreleasepool { PosterMatte.make(source) }
+        pending = PosterMatte.enqueue(source) { [weak self] matte in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == ticket else { return }
                 self.pending = nil
@@ -104,8 +119,6 @@ final class SpatialPosterImageView: UIImageView {
                 self.installSubject(source, matte: matte)
             }
         }
-        pending = operation
-        PosterMatte.queue.addOperation(operation)
     }
 
     private func installSubject(_ source: CGImage, matte: CGImage) {

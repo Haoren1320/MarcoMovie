@@ -84,6 +84,7 @@ final class SeriesPlaybackAssistant {
 
 extension MarcoSharedPlaybackSession {
     static func historyItem(site: CmsSite, video: CmsVideo, line: CmsLine?, ep: CmsEpisode?,
+                            depotIdentifier: String = "",
                             currentEpisodeIndex: Int, currentPositionMs: Int64, currentDurationMs: Int64) -> WatchHistoryItem {
         return WatchHistoryItem(
             site: site.key,
@@ -97,6 +98,7 @@ extension MarcoSharedPlaybackSession {
             subscriptionId: site.subscriptionId,
             sourceKey: site.sourceKey,
             sourceApi: site.sourceApi,
+            depotIdentifier: depotIdentifier,
             index: currentEpisodeIndex,
             position: Int(min(currentPositionMs, Int64(Int.max))),
             duration: Int(min(currentDurationMs, Int64(Int.max))),

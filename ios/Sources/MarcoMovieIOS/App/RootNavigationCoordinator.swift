@@ -120,8 +120,14 @@ internal enum MarcoInteractivePopCoordinator {
             )
             popDelegate = created
         }
-        nav.interactivePopGestureRecognizer?.delegate = popDelegate
-        nav.interactivePopGestureRecognizer?.isEnabled = true
+        // Preserve UIKit's own delegate for screens with a standard back item.
+        guard let gesture = nav.interactivePopGestureRecognizer else { return }
+        guard gesture.state != .began, gesture.state != .changed else { return }
+        if gesture.delegate !== popDelegate {
+            popDelegate.systemDelegate = gesture.delegate
+            gesture.delegate = popDelegate
+        }
+        gesture.isEnabled = nav.viewControllers.count > 1
     }
 
     static func hasInstalledDelegate(on nav: UINavigationController) -> Bool {
@@ -132,14 +138,17 @@ internal enum MarcoInteractivePopCoordinator {
     }
 
     static func ensureActive(on nav: UINavigationController) {
-        if let existing = objc_getAssociatedObject(nav, &marcoInteractivePopDelegateKey) as? MarcoInteractivePopDelegate {
-            if nav.interactivePopGestureRecognizer?.delegate == nil
-                || nav.interactivePopGestureRecognizer?.delegate !== existing
-            {
-                nav.interactivePopGestureRecognizer?.delegate = existing
-            }
+        guard let gesture = nav.interactivePopGestureRecognizer,
+              gesture.state != .began, gesture.state != .changed else { return }
+        if nav.isNavigationBarHidden && nav.viewControllers.count > 1 {
+            install(on: nav)
+            return
         }
-        nav.interactivePopGestureRecognizer?.isEnabled = nav.viewControllers.count > 1
+        if let custom = objc_getAssociatedObject(nav, &marcoInteractivePopDelegateKey) as? MarcoInteractivePopDelegate,
+           gesture.delegate === custom {
+            gesture.delegate = custom.systemDelegate
+        }
+        gesture.isEnabled = nav.viewControllers.count > 1
     }
 }
 
@@ -148,6 +157,7 @@ internal enum MarcoInteractivePopCoordinator {
 /// `StudioRibbonHelix`) while yielding cleanly to horizontal carousels & 3D Ribbon Helix pans away from the edge.
 private final class MarcoInteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
     private weak var navigationController: UINavigationController?
+    weak var systemDelegate: UIGestureRecognizerDelegate?
 
     init(navigationController: UINavigationController) {
         self.navigationController = navigationController
@@ -177,6 +187,8 @@ private final class MarcoInteractivePopDelegate: NSObject, UIGestureRecognizerDe
               nav.viewControllers.count > 1
         else { return false }
 
+        // Never make a tap on a back button wait for the edge recognizer.
+        guard otherGestureRecognizer is UIPanGestureRecognizer else { return false }
         let edgeX: CGFloat? = {
             if gestureRecognizer.numberOfTouches > 0 {
                 return gestureRecognizer.location(in: nav.view).x
@@ -194,7 +206,7 @@ private final class MarcoInteractivePopDelegate: NSObject, UIGestureRecognizerDe
         // When UIKit evaluates failure dependencies before touch coordinates populate,
         // require pan gestures (including UIScrollView carousels) to wait for the screen-edge pop recognizer;
         // UIScreenEdgePanGestureRecognizer fails immediately for touches outside the left edge.
-        return otherGestureRecognizer is UIPanGestureRecognizer
+        return true
     }
 
     func gestureRecognizer(
@@ -2110,7 +2122,11 @@ public final class RootNavigationCoordinator: UIViewController,
         let styleChanged = (lastAppliedBottomDockStyle != style)
         lastAppliedBottomDockStyle = style
 
+        // An old root-page animation or a posture refresh must not bring controls
+        // back over a pushed page. The navigation stack is the source of truth.
+        let stackIsPushed = (currentActiveNavigationController()?.viewControllers.count ?? 0) > 1
         let isHiddenNow = !dockHideReasons.isEmpty || dockOwner == .hidden
+            || (stackIsPushed && dockOwner != .curated)
         syncEditorialTopBarPresentation(
             useDynamicPill: useDynamicPill,
             isHiddenNow: isHiddenNow,
@@ -2416,7 +2432,11 @@ public final class RootNavigationCoordinator: UIViewController,
 
         let visualSection: AppSection = (activeSection == .discover) ? .home : activeSection
         let isEditorialPrimaryTab = (visualSection == .home || visualSection == .live || visualSection == .library)
-        let shouldHide = !useDynamicPill || isHiddenNow || !isEditorialPrimaryTab
+        let nav = currentActiveNavigationController()
+        let isRoot = nav?.topViewController === nav?.viewControllers.first
+        let shouldHide = !useDynamicPill || isHiddenNow || !isEditorialPrimaryTab || !isRoot
+        bar.isUserInteractionEnabled = !shouldHide
+        bar.accessibilityElementsHidden = shouldHide
 
         bar.refreshPrivacyBadge()
 
@@ -2511,8 +2531,8 @@ public final class RootNavigationCoordinator: UIViewController,
                 initialSpringVelocity: 0.15,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: applyState,
-                completion: { _ in
-                    if shouldHide {
+                completion: { [weak self] finished in
+                    if finished, shouldHide, self?.lastAppliedEditorialTopBarHidden == true {
                         bar.isHidden = true
                     }
                 }
@@ -3018,9 +3038,24 @@ public final class RootNavigationCoordinator: UIViewController,
             || (viewController is VideoDetailViewController)
             || (viewController is ActorProfileViewController)
             || (viewController is SplitMiniPlayerViewController)
+            || (viewController is FavoritesHistoryHubViewController)
             || (viewController is DynamicIslandSplitStageTransitionable)
             || isRootTabPage
-        navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated)
+        if navigationController.isNavigationBarHidden != shouldHideNavBar {
+            // The page already has a native push transition. A second spring on the
+            // newly revealed bar can leave its Back control untappable after the push.
+            // Keep UIKit in charge of interactive pops (including cancellation).
+            let revealingControls = !shouldHideNavBar
+                && (viewController is ViewingYearViewController || viewController is MarcoBaseSettingsTableController)
+                && navigationController.transitionCoordinator?.isInteractive != true
+            navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated && !revealingControls)
+        }
+        // Capture UIKit's delegate before a custom detail page can install its own
+        // fallback. Never change the recognizer in the middle of an interactive pop.
+        if shouldHideNavBar, viewController !== navigationController.viewControllers.first,
+           navigationController.transitionCoordinator?.isInteractive != true {
+            MarcoInteractivePopCoordinator.install(on: navigationController)
+        }
         if !shouldHideNavBar {
             navigationController.navigationBar.prefersLargeTitles = false
         }
@@ -3033,7 +3068,7 @@ public final class RootNavigationCoordinator: UIViewController,
                 || (viewController is ActorProfileViewController)
                 || (viewController is SplitMiniPlayerViewController)
                 || (viewController is DynamicIslandSplitStageTransitionable)
-                || navigationController.viewControllers.count > 1
+                || viewController !== navigationController.viewControllers.first
                 || (viewController is SearchViewController)
                 || (viewController is PanSearchViewController)
             {
@@ -3104,8 +3139,8 @@ public final class RootNavigationCoordinator: UIViewController,
         nav.navigationBar.prefersLargeTitles = prefersLargeTitles
         nav.navigationBar.tintColor = MarcoColors.accentTint
 
-        MarcoInteractivePopCoordinator.install(on: nav)
-
+        // Keep the native bar, scroll edge and back button materials on Liquid Glass.
+        if #available(iOS 26.0, *) { return nav }
         let standard = UINavigationBarAppearance()
         standard.configureWithDefaultBackground()
         standard.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
@@ -3252,6 +3287,18 @@ public final class RootNavigationCoordinator: UIViewController,
 }
 
 extension RootNavigationCoordinator: UIGestureRecognizerDelegate {
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === editorialSwipePanGesture else { return true }
+        guard let nav = currentActiveNavigationController(), nav.viewControllers.count == 1,
+              nav.transitionCoordinator == nil, dockOwner != .hidden else { return false }
+        var cursor = touch.view
+        while let current = cursor {
+            if current is UIControl || current is UINavigationBar { return false }
+            cursor = current.superview
+        }
+        return true
+    }
+
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === editorialSwipePanGesture,
               let pan = gestureRecognizer as? UIPanGestureRecognizer,
@@ -3292,7 +3339,7 @@ extension RootNavigationCoordinator: UIGestureRecognizerDelegate {
         }
         var cursor: UIView? = hostView.hitTest(startPoint, with: nil)
         while let current = cursor, current !== hostView {
-            if current is UISlider || current is UISwitch || current is UISegmentedControl {
+            if current is UIControl || current is UINavigationBar {
                 return false
             }
             if let sv = current as? UIScrollView,

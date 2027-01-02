@@ -152,6 +152,11 @@ TEST_AUTHORITIES = {
     'shared/conformance/case_06_base64/meta.json': {'example.com'},
     'shared/conformance/case_06_base64/expected.json': {'base64.example.com'},
     'ios/Tests/MarcoIOSCoreTests/EcosystemAndPrivacyTests.swift': {'10.0.2.15:18652'},
+    'ios/Tests/MarcoIOSCoreTests/TmdbNoVpnClearLogoAndMirrorProxyTests.swift': {
+        'api.tmdb.org',
+        'images.metahub.space',
+        'www.mgtv.com',
+    },
     'flutter/test/windows_fluent_overhaul_test.dart': {
         'images.metahub.space',
         'p0.pipi.cn',
@@ -346,6 +351,14 @@ CLOUD_SHARE_HOSTS = {
     'ios/Sources/MarcoMovieIOS/NativeServices/NetdiskWebAuthViewController.swift': {
         'pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn', 'yun.139.com',
         'www.123pan.com', 'mypikpak.com',
+    },
+    'ios/Sources/MarcoIOSCore/Network/TmdbNetworkCoordinator.swift': {
+        'api.tmdb.org', 'v3-cinemeta.strem.io', 'images.metahub.space',
+    },
+    'ios/Sources/MarcoIOSCore/Services/BuiltInDanmuScriptRunner.swift': {
+        'pbaccess.video.qq.com', 'dm.video.qq.com',
+        'mesh.if.iqiyi.com', 'www.iqiyi.com', 'pcw-api.iqiyi.com', 'cmts.iqiyi.com',
+        'api.so.360kan.com', 'so.360kan.com', 'www.mgtv.com', 'galaxy.bz.mgtv.com',
     },
     'shared/catpaw/drpy-http.cjs': {'223.5.5.5', '1.12.12.12', 'dns.alidns.com', 'cloudflare-dns.com'},
 }

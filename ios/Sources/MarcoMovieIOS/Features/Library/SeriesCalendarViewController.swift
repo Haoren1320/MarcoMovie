@@ -5,6 +5,28 @@ import MarcoIOSCore
 import UIKit
 import UserNotifications
 
+/// Nonisolated bridge so Objective-C `UNUserNotificationCenter` completion blocks
+/// (executed on Apple's secondary XPC call-out queue) never inherit `@MainActor` isolation under Swift 6 SE-0423.
+private enum SeriesNotificationBridge {
+    static func fetchPendingIdentifiers(_ completion: @escaping @Sendable ([String]) -> Void) {
+        UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
+            completion(requests.map(\.identifier))
+        }
+    }
+
+    static func fetchAuthorizationDenied(_ completion: @escaping @Sendable (Bool) -> Void) {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            completion(settings.authorizationStatus == .denied)
+        }
+    }
+
+    static func requestAlertAuthorization(_ completion: @escaping @Sendable (Bool) -> Void) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { allowed, _ in
+            completion(allowed)
+        }
+    }
+}
+
 /// The calendar stores only public favorites' hashed keys, episode numbers and dates.
 @MainActor
 final class SeriesCalendar {
@@ -73,6 +95,10 @@ final class SeriesCalendar {
     /// Coalesce sync, unfavorite, metadata and config changes. Never clear other notifications.
     func reconcile(_ store: AppStateStore) {
         guard !store.isSimulatorDemoMode else { return }
+        reconcileNowOrDebounced(store, delaySeconds: 0.4)
+    }
+
+    func reconcileNowOrDebounced(_ store: AppStateStore, delaySeconds: TimeInterval) {
         pending?.cancel()
         revision = UUID()
         let token = revision
@@ -83,11 +109,10 @@ final class SeriesCalendar {
             self.cache = self.cache.filter { allowed.contains($0.key) }
             if count != self.cache.count { self.persist() }
             let days = self.enabled ? SeriesSchedule.pendingDays(self.cache.values.flatMap { $0.dates.values }, now: Date()) : []
-            let center = UNUserNotificationCenter.current()
-            center.getPendingNotificationRequests { requests in
-                let ids = requests.map(\.identifier)
+            SeriesNotificationBridge.fetchPendingIdentifiers { [weak self] ids in
                 DispatchQueue.main.async {
-                    guard self.revision == token else { return }
+                    guard let self, self.revision == token else { return }
+                    let center = UNUserNotificationCenter.current()
                     let valid = Set(days.map { self.prefix + $0 })
                     let stale = ids.filter { $0.hasPrefix(self.prefix) && !valid.contains($0) }
                     if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
@@ -106,7 +131,11 @@ final class SeriesCalendar {
             }
         }
         pending = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        if delaySeconds <= 0 {
+            work.perform()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds, execute: work)
+        }
     }
 }
 
@@ -147,11 +176,12 @@ final class SeriesCalendarViewController: UITableViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
         reload()
         calendar.reconcile(store)
         if calendar.enabled {
-            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-                guard settings.authorizationStatus == .denied else { return }
+            SeriesNotificationBridge.fetchAuthorizationDenied { [weak self] isDenied in
+                guard isDenied else { return }
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.calendar.setEnabled(false, store: self.store)
@@ -164,7 +194,7 @@ final class SeriesCalendarViewController: UITableViewController {
     @objc private func toggleNotifications() {
         guard toggle.isOn else { calendar.setEnabled(false, store: store); return }
         toggle.isEnabled = false
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] allowed, _ in
+        SeriesNotificationBridge.requestAlertAuthorization { [weak self] allowed in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.toggle.isEnabled = true

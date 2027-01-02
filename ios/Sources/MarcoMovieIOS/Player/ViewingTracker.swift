@@ -15,6 +15,7 @@ final class ViewingTracker {
     private var credits: ViewingCredits?
     private var resolvedCast: [CastMember] = []
     private var item: WatchHistoryItem?
+    private var stream: MarcoSharedPlaybackSession.StreamKey?
     private weak var storage: IOSStorageManager?
 
     func interrupt() {
@@ -28,6 +29,7 @@ final class ViewingTracker {
         credits = nil
         resolvedCast = []
         item = nil
+        stream = nil
         storage = nil
     }
 
@@ -47,12 +49,14 @@ final class ViewingTracker {
             if pending > 0 { interrupt() } else { clock.interrupt() }
             return
         }
+        if let stream, stream != session.loadedStreamKey { finish() }
         let delta = clock.sample(position: session.currentPositionMs, time: CACurrentMediaTime(),
                                  speed: Double(session.currentPlaybackRate), playing: true)
         guard delta > 0 else { return }
         if item == nil {
             let video = context.video
             self.video = video
+            stream = session.loadedStreamKey
             item = WatchHistoryItem(site: site.key, id: video.id, title: video.title, subscriptionId: site.subscriptionId)
             self.storage = storage
         }

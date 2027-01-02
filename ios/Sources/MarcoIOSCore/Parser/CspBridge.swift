@@ -1453,6 +1453,23 @@ public final class CspBridge: @unchecked Sendable {
                     }
                 }
             }
+            let rawDoubanType = Self.stringValue(item["type"] ?? item["subtype"]).lowercased()
+            let isTvItem = (item["is_tv"] as? Bool) ?? (rawDoubanType == "tv")
+            let mediaCategory: String = {
+                if parsedMeta.tag.contains("动画") || parsedMeta.tag.contains("动漫") {
+                    return "动漫"
+                }
+                if categoryId == "show_hot" || parsedMeta.tag.contains("真人秀") || parsedMeta.tag.contains("脱口秀") || parsedMeta.tag.contains("综艺") {
+                    return "综艺"
+                }
+                if parsedMeta.tag.contains("纪录片") {
+                    return "纪录片"
+                }
+                if isTvItem || categoryId == "tv_hot" || categoryId == "tv" || categoryId == "rank_list_tv" {
+                    return "剧集"
+                }
+                return "电影"
+            }()
             let remarks = !ratingStr.isEmpty ? ratingStr : Self.stringValue(item["episodes_info"])
             videos.append(
                 CmsVideo(
@@ -1467,6 +1484,7 @@ public final class CspBridge: @unchecked Sendable {
                     description: plotDescription,
                     tag: parsedMeta.tag,
                     doubanScore: parsedScore,
+                    mediaCategory: mediaCategory,
                     backdropUrl: backdrop
                 )
             )

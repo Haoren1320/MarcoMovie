@@ -242,7 +242,7 @@ public final class CmsClient: @unchecked Sendable {
     private static let fallbackChromeUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    public static let checksumDownloadTimeoutSeconds: TimeInterval = 25.0
+    public static let checksumDownloadTimeoutSeconds: TimeInterval = 60.0
     public static let catpawInstallTimeoutSeconds: TimeInterval = 65.0
 
     private static let detailCacheTTL: TimeInterval = 300.0
@@ -289,6 +289,7 @@ public final class CmsClient: @unchecked Sendable {
     private let pythonHost: PythonSourceHost
     private let jsLocalProxyServer = PythonLocalProxyServer()
     private let catpawHost: CatpawSourceHost
+    internal var catpawSourceHost: CatpawSourceHost { catpawHost }
     private let gatewayClient: SpiderGatewayClient
     private let networkCoordinator: NetworkPathTransitionCoordinator
     private var networkTransitionToken: UUID?
@@ -296,7 +297,7 @@ public final class CmsClient: @unchecked Sendable {
     private static func makeEphemeralSession(timeoutSeconds: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutSeconds
-        config.timeoutIntervalForResource = timeoutSeconds * 2
+        config.timeoutIntervalForResource = max(timeoutSeconds * 2, Self.checksumDownloadTimeoutSeconds)
         config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }
@@ -326,7 +327,7 @@ public final class CmsClient: @unchecked Sendable {
         let resilient = ResilientHttpClient(
             session: session,
             requestTimeout: timeoutSeconds,
-            resourceTimeout: timeoutSeconds * 2,
+            resourceTimeout: max(timeoutSeconds * 2, Self.checksumDownloadTimeoutSeconds),
             networkCoordinator: networkCoordinator
         )
         self.resilientClient = resilient
@@ -648,7 +649,7 @@ public final class CmsClient: @unchecked Sendable {
         headers: [String: String] = [:],
         method: String = "GET",
         body: Data? = nil,
-        maxBytes: Int = 16 * 1024 * 1024,
+        maxBytes: Int = ChecksumSource.maxBundleBytes,
         isPrivate: Bool = false,
         timeoutOverride: TimeInterval? = nil,
         storage: IOSStorageManager = .shared,
@@ -673,11 +674,12 @@ public final class CmsClient: @unchecked Sendable {
         headers: [String: String] = [:],
         method: String = "GET",
         body: Data? = nil,
-        maxBytes: Int = 16 * 1024 * 1024,
+        maxBytes: Int = ChecksumSource.maxBundleBytes,
         isPrivate: Bool = false,
         timeoutOverride: TimeInterval? = nil,
         storage: IOSStorageManager = .shared,
-        retryUaFallback: Bool = true
+        retryUaFallback: Bool = true,
+        stopOnExtendedRedirect: Bool = false
     ) async throws -> (data: Data, response: HTTPURLResponse?, finalUrl: String) {
         let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !isPrivate,
@@ -709,7 +711,12 @@ public final class CmsClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("无效的 HTTP(S) 地址：\(rawUrl)")
         }
 
-        let effectiveTimeout = timeoutOverride ?? timeoutSeconds
+        let isScriptOrChecksumUrl = ChecksumSource.classifyEntryUrl(normalized) != .standard
+        let baseTimeout = timeoutOverride ?? timeoutSeconds
+        let effectiveTimeout: TimeInterval = (isScriptOrChecksumUrl && (timeoutOverride == nil || (timeoutOverride ?? 0) >= 3.0))
+            ? max(baseTimeout, Self.checksumDownloadTimeoutSeconds)
+            : baseTimeout
+        let allowExtendedTransfer = effectiveTimeout >= 20.0 || isScriptOrChecksumUrl
         var request = URLRequest(url: requestUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: effectiveTimeout)
         request.httpMethod = method
         request.httpShouldHandleCookies = false
@@ -731,7 +738,10 @@ public final class CmsClient: @unchecked Sendable {
             retryWithDoh: true,
             retryUaFallback: retryUaFallback,
             isPrivate: isPrivate,
-            storage: storage
+            storage: storage,
+            allowExtendedTransfer: allowExtendedTransfer,
+            maxResponseBytes: maxBytes,
+            stopOnExtendedRedirect: stopOnExtendedRedirect
         )
         if http.statusCode >= 400 {
             throw MarcoError.networkFailure("服务器返回 HTTP \(http.statusCode)")
@@ -766,7 +776,7 @@ public final class CmsClient: @unchecked Sendable {
     public func fetchText(
         from rawUrl: String,
         headers: [String: String] = [:],
-        maxBytes: Int = 16 * 1024 * 1024,
+        maxBytes: Int = ChecksumSource.maxBundleBytes,
         isPrivate: Bool = false,
         storage: IOSStorageManager = .shared,
         retryUaFallback: Bool = true
@@ -1390,7 +1400,7 @@ public final class CmsClient: @unchecked Sendable {
             }
             if CatpawSourceHost.isBundle(rawText) {
                 guard data.count <= ChecksumSource.maxBundleBytes else {
-                    throw MarcoError.invalidFormat("CatPaw 服务包超过 16 MB 限制")
+                    throw MarcoError.invalidFormat("CatPaw 服务包超过 \(ChecksumSource.maxBundleLimitMB) MB 限制")
                 }
                 return try await catpawHost.installBundle(
                     code: rawText,
@@ -1472,8 +1482,8 @@ public final class CmsClient: @unchecked Sendable {
         let isChecksumOrScriptEntry = (entryKind != .standard)
 
         // Dedicated single-flight sequential pipeline for `.md5` checksum, `.js`/`.cjs` bundle,
-        // and `index.config.js` entries: bypasses short 3.5s GitHub/multi-UA races, grants a 25s
-        // download budget and an independent 30s CatPaw install/t4 budget, and falls back from
+        // and `index.config.js` entries: bypasses short 3.5s GitHub/multi-UA races, grants a 60s
+        // download budget and an independent 65s CatPaw install/t4 budget, and falls back from
         // `okhttp/3.15` to Safari UA on WAF/403/406/412/429/5xx/HTML challenge responses.
         if isChecksumOrScriptEntry {
             let downloadTimeout = max(Self.checksumDownloadTimeoutSeconds, timeoutOverride ?? 0)
@@ -1519,7 +1529,12 @@ public final class CmsClient: @unchecked Sendable {
                     case .unsupported, .scriptExecutionFailed:
                         throw marcoErr
                     case .invalidFormat(let msg):
-                        if msg.contains("校验不一致") || msg.contains("6 MB") || msg.contains("16 MB") {
+                        if msg.contains("校验不一致")
+                            || msg.contains("6 MB")
+                            || msg.contains("\(ChecksumSource.maxBundleLimitMB) MB")
+                            || msg.contains("MB 上限")
+                            || msg.contains("MB 限制")
+                        {
                             throw marcoErr
                         }
                         lastError = marcoErr
@@ -1533,6 +1548,12 @@ public final class CmsClient: @unchecked Sendable {
             throw lastError ?? MarcoError.networkFailure("无法连接配置地址")
         }
 
+        enum RaceConfigOutcome: Sendable {
+            case parsed(FetchedConfigPair)
+            case redirectedToScript(url: String)
+            case deferredScript(data: Data, resolvedUrl: String, userAgent: String)
+        }
+
         // When VPN/proxy is inactive and a non-private config points at GitHub raw/gist/repo,
         // race direct + domestic mirrors + direct-IP DoH concurrently so switching GitHub depots
         // completes in milliseconds instead of stalling on blocked overseas routes.
@@ -1544,17 +1565,33 @@ public final class CmsClient: @unchecked Sendable {
             let mirrorUrls = Self.buildGitHubMirrorUrls(for: normalized)
             var raceUrls: [String] = [normalized]
             raceUrls.append(contentsOf: mirrorUrls.prefix(3))
-            var raceOps: [@Sendable () async throws -> FetchedConfigPair] = raceUrls.map { candidateUrl in
+            var raceOps: [@Sendable () async throws -> RaceConfigOutcome] = raceUrls.map { candidateUrl in
                 { [self] in
                     try Task.checkCancellation()
-                    let (data, _, resolvedUrl) = try await self.fetchRawDataWithFinalUrl(
-                        from: candidateUrl,
-                        headers: ["User-Agent": Self.tvBoxUserAgent],
-                        isPrivate: false,
-                        timeoutOverride: effectiveTimeout,
-                        storage: storage,
-                        retryUaFallback: false
-                    )
+                    let data: Data
+                    let resolvedUrl: String
+                    do {
+                        let fetched = try await self.fetchRawDataWithFinalUrl(
+                            from: candidateUrl,
+                            headers: ["User-Agent": Self.tvBoxUserAgent],
+                            isPrivate: false,
+                            timeoutOverride: effectiveTimeout,
+                            storage: storage,
+                            retryUaFallback: false,
+                            stopOnExtendedRedirect: true
+                        )
+                        data = fetched.data
+                        resolvedUrl = fetched.finalUrl
+                    } catch let redirect as ResilientHttpClient.ExtendedTransferRedirectError {
+                        return .redirectedToScript(url: redirect.targetUrl.absoluteString)
+                    }
+                    let rawPreview = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data))
+                    if ChecksumSource.classifyEntryUrl(resolvedUrl) != .standard
+                        || (!Self.looksLikeHtmlLandingPage(rawPreview)
+                            && (CatpawSourceHost.isBundle(rawPreview) || ChecksumSource.looksLikeCompanionConfigScript(rawPreview)))
+                    {
+                        return .deferredScript(data: data, resolvedUrl: resolvedUrl, userAgent: Self.tvBoxUserAgent)
+                    }
                     let decoded = try await self.prepareFetchedConfigDocument(
                         data: data,
                         fetchedUrl: resolvedUrl,
@@ -1573,7 +1610,7 @@ public final class CmsClient: @unchecked Sendable {
                         subscriptionId: subscriptionId,
                         defaultName: defaultName
                     )
-                    return FetchedConfigPair(rawContent: decoded, config: config)
+                    return .parsed(FetchedConfigPair(rawContent: decoded, config: config))
                 }
             }
 
@@ -1605,9 +1642,17 @@ public final class CmsClient: @unchecked Sendable {
                     guard (200...299).contains(http.statusCode) else {
                         throw MarcoError.networkFailure("服务器返回 HTTP \(http.statusCode)")
                     }
+                    let resolvedUrl = http.url?.absoluteString ?? normalized
+                    let rawPreview = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data))
+                    if ChecksumSource.classifyEntryUrl(resolvedUrl) != .standard
+                        || (!Self.looksLikeHtmlLandingPage(rawPreview)
+                            && (CatpawSourceHost.isBundle(rawPreview) || ChecksumSource.looksLikeCompanionConfigScript(rawPreview)))
+                    {
+                        return .deferredScript(data: data, resolvedUrl: resolvedUrl, userAgent: Self.tvBoxUserAgent)
+                    }
                     let decoded = try await self.prepareFetchedConfigDocument(
                         data: data,
-                        fetchedUrl: http.url?.absoluteString ?? normalized,
+                        fetchedUrl: resolvedUrl,
                         userAgent: Self.tvBoxUserAgent,
                         isPrivate: false,
                         timeoutOverride: effectiveTimeout,
@@ -1623,16 +1668,50 @@ public final class CmsClient: @unchecked Sendable {
                         subscriptionId: subscriptionId,
                         defaultName: defaultName
                     )
-                    return FetchedConfigPair(rawContent: decoded, config: config)
+                    return .parsed(FetchedConfigPair(rawContent: decoded, config: config))
                 }
             }
 
-            let pair = try await Self.raceFirstSuccess(
+            let outcome = try await Self.raceFirstSuccess(
                 timeoutSeconds: effectiveTimeout,
                 timeoutMessage: "GitHub 仓库配置读取超时（\(Int(effectiveTimeout.rounded()))s）",
                 operations: raceOps
             )
-            return (pair.rawContent, pair.config)
+            switch outcome {
+            case .parsed(let pair):
+                return (pair.rawContent, pair.config)
+            case .redirectedToScript(let redirectedUrl):
+                return try await fetchConfig(
+                    from: redirectedUrl,
+                    defaultGroup: defaultGroup,
+                    isPrivate: false,
+                    subscriptionId: subscriptionId,
+                    defaultName: defaultName,
+                    timeoutOverride: max(Self.checksumDownloadTimeoutSeconds, timeoutOverride ?? 0),
+                    concurrentUaRace: false,
+                    storage: storage
+                )
+            case .deferredScript(let data, let resolvedUrl, let ua):
+                let decoded = try await prepareFetchedConfigDocument(
+                    data: data,
+                    fetchedUrl: resolvedUrl,
+                    userAgent: ua,
+                    isPrivate: false,
+                    timeoutOverride: max(Self.checksumDownloadTimeoutSeconds, timeoutOverride ?? 0),
+                    storage: storage,
+                    defaultName: defaultName,
+                    installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
+                )
+                let config = try CmsParser.parseConfig(
+                    decoded,
+                    origin: normalized,
+                    defaultGroup: defaultGroup,
+                    isPrivate: false,
+                    subscriptionId: subscriptionId,
+                    defaultName: defaultName
+                )
+                return (decoded, config)
+            }
         }
 
         if concurrentUaRace {
@@ -1643,16 +1722,32 @@ public final class CmsClient: @unchecked Sendable {
                 Self.fallbackChromeUserAgent,
             ]
             let effectiveTimeout = max(0.5, timeoutOverride ?? 3.5)
-            let uaOps: [@Sendable () async throws -> FetchedConfigPair] = raceUas.map { ua in
+            let uaOps: [@Sendable () async throws -> RaceConfigOutcome] = raceUas.map { ua in
                 { [self] in
                     try Task.checkCancellation()
-                    let (data, _, resolvedUrl) = try await self.fetchRawDataWithFinalUrl(
-                        from: normalized,
-                        headers: ["User-Agent": ua],
-                        isPrivate: isPrivate,
-                        timeoutOverride: effectiveTimeout,
-                        storage: storage
-                    )
+                    let data: Data
+                    let resolvedUrl: String
+                    do {
+                        let fetched = try await self.fetchRawDataWithFinalUrl(
+                            from: normalized,
+                            headers: ["User-Agent": ua],
+                            isPrivate: isPrivate,
+                            timeoutOverride: effectiveTimeout,
+                            storage: storage,
+                            stopOnExtendedRedirect: true
+                        )
+                        data = fetched.data
+                        resolvedUrl = fetched.finalUrl
+                    } catch let redirect as ResilientHttpClient.ExtendedTransferRedirectError {
+                        return .redirectedToScript(url: redirect.targetUrl.absoluteString)
+                    }
+                    let rawPreview = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data))
+                    if ChecksumSource.classifyEntryUrl(resolvedUrl) != .standard
+                        || (!Self.looksLikeHtmlLandingPage(rawPreview)
+                            && (CatpawSourceHost.isBundle(rawPreview) || ChecksumSource.looksLikeCompanionConfigScript(rawPreview)))
+                    {
+                        return .deferredScript(data: data, resolvedUrl: resolvedUrl, userAgent: ua)
+                    }
                     let decoded = try await self.prepareFetchedConfigDocument(
                         data: data,
                         fetchedUrl: resolvedUrl,
@@ -1671,15 +1766,49 @@ public final class CmsClient: @unchecked Sendable {
                         subscriptionId: subscriptionId,
                         defaultName: defaultName
                     )
-                    return FetchedConfigPair(rawContent: decoded, config: config)
+                    return .parsed(FetchedConfigPair(rawContent: decoded, config: config))
                 }
             }
-            let pair = try await Self.raceFirstSuccess(
+            let outcome = try await Self.raceFirstSuccess(
                 timeoutSeconds: effectiveTimeout,
                 timeoutMessage: "仓库配置读取超时（\(Int(effectiveTimeout.rounded()))s）",
                 operations: uaOps
             )
-            return (pair.rawContent, pair.config)
+            switch outcome {
+            case .parsed(let pair):
+                return (pair.rawContent, pair.config)
+            case .redirectedToScript(let redirectedUrl):
+                return try await fetchConfig(
+                    from: redirectedUrl,
+                    defaultGroup: defaultGroup,
+                    isPrivate: isPrivate,
+                    subscriptionId: subscriptionId,
+                    defaultName: defaultName,
+                    timeoutOverride: max(Self.checksumDownloadTimeoutSeconds, timeoutOverride ?? 0),
+                    concurrentUaRace: false,
+                    storage: storage
+                )
+            case .deferredScript(let data, let resolvedUrl, let ua):
+                let decoded = try await prepareFetchedConfigDocument(
+                    data: data,
+                    fetchedUrl: resolvedUrl,
+                    userAgent: ua,
+                    isPrivate: isPrivate,
+                    timeoutOverride: max(Self.checksumDownloadTimeoutSeconds, timeoutOverride ?? 0),
+                    storage: storage,
+                    defaultName: defaultName,
+                    installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
+                )
+                let config = try CmsParser.parseConfig(
+                    decoded,
+                    origin: normalized,
+                    defaultGroup: defaultGroup,
+                    isPrivate: isPrivate,
+                    subscriptionId: subscriptionId,
+                    defaultName: defaultName
+                )
+                return (decoded, config)
+            }
         }
 
         let uaCandidates = [Self.tvBoxUserAgent, Self.fallbackOkHttpUserAgent, Self.defaultSafariUserAgent]
@@ -1699,7 +1828,9 @@ public final class CmsClient: @unchecked Sendable {
                     fetchedUrl: resolvedUrl,
                     userAgent: ua,
                     isPrivate: isPrivate,
-                    timeoutOverride: timeoutOverride,
+                    timeoutOverride: ChecksumSource.classifyEntryUrl(resolvedUrl) != .standard
+                        ? max(Self.checksumDownloadTimeoutSeconds, timeoutOverride ?? 0)
+                        : timeoutOverride,
                     storage: storage,
                     defaultName: defaultName,
                     installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
@@ -1717,7 +1848,11 @@ public final class CmsClient: @unchecked Sendable {
                 throw CancellationError()
             } catch let marcoErr as MarcoError {
                 if case .invalidFormat(let msg) = marcoErr,
-                   (msg.contains("校验不一致") || msg.contains("6 MB") || msg.contains("16 MB"))
+                   (msg.contains("校验不一致")
+                       || msg.contains("6 MB")
+                       || msg.contains("\(ChecksumSource.maxBundleLimitMB) MB")
+                       || msg.contains("MB 上限")
+                       || msg.contains("MB 限制"))
                 {
                     throw marcoErr
                 }
@@ -1761,32 +1896,33 @@ public final class CmsClient: @unchecked Sendable {
     ) async throws -> ResolvedSubscriptionInput {
         var trimmedUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         var trimmedText = rawTextInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var rawPreservedText = rawTextInput
 
         // Gracefully handle pasted JSON/M3U/XML/script/CatPaw bundle in the URL field or a URL in the JSON field
-        let strippedUrl = ConfigDecoder.stripJsonComments(trimmedUrl)
-        let strippedText = ConfigDecoder.stripJsonComments(trimmedText)
+        // without allocating multi-hundred-MB `[Character]` buffers on 24-64 MB CatPaw bundles.
+        let urlLooksLikeJson = trimmedUrl.hasPrefix("{")
+            || trimmedUrl.hasPrefix("[")
+            || ConfigDecoder.startsWithJsonAfterComments(trimmedUrl)
+        let textLooksLikeJson = trimmedText.hasPrefix("{")
+            || trimmedText.hasPrefix("[")
+            || ConfigDecoder.startsWithJsonAfterComments(trimmedText)
         if trimmedText.isEmpty && (
             CatpawSourceHost.isBundle(trimmedUrl)
                 || ConfigDecoder.looksLikeScript(trimmedUrl)
-                || trimmedUrl.hasPrefix("{")
-                || trimmedUrl.hasPrefix("[")
-                || strippedUrl.hasPrefix("{")
-                || strippedUrl.hasPrefix("[")
+                || urlLooksLikeJson
                 || trimmedUrl.hasPrefix("<")
                 || trimmedUrl.hasPrefix("#EXTM3U")
                 || trimmedUrl.contains("#EXTINF")
                 || trimmedUrl.contains(",#genre#")
         ) {
+            rawPreservedText = urlInput
             trimmedText = trimmedUrl
             trimmedUrl = ""
         } else if trimmedUrl.isEmpty
             && !trimmedText.isEmpty
             && !CatpawSourceHost.isBundle(trimmedText)
             && !ConfigDecoder.looksLikeScript(trimmedText)
-            && !trimmedText.hasPrefix("{")
-            && !trimmedText.hasPrefix("[")
-            && !strippedText.hasPrefix("{")
-            && !strippedText.hasPrefix("[")
+            && !textLooksLikeJson
             && !trimmedText.hasPrefix("<")
             && !trimmedText.hasPrefix("#EXTM3U")
             && !trimmedText.contains("#EXTINF")
@@ -1796,6 +1932,7 @@ public final class CmsClient: @unchecked Sendable {
         {
             trimmedUrl = trimmedText
             trimmedText = ""
+            rawPreservedText = ""
         }
 
         let walkDeadline = Date().addingTimeInterval(max(0.5, totalTimeoutSeconds))
@@ -1805,18 +1942,29 @@ public final class CmsClient: @unchecked Sendable {
         let initial: CmsConfig
         if !trimmedText.isEmpty {
             rootOrigin = CmsParser.extractAndNormalizeUrl(trimmedUrl)
-            let unpacked = ConfigDecoder.unpackConfigText(trimmedText)
-            if CatpawSourceHost.isBundle(unpacked) {
+            if CatpawSourceHost.isBundle(rawPreservedText) {
                 let installFetcher = catpawFallbackBundleFetcher(isPrivate: isPrivate, storage: storage)
                 rootRaw = try await catpawHost.installBundle(
-                    code: unpacked,
+                    code: rawPreservedText,
                     sourceUrl: rootOrigin.isEmpty ? nil : rootOrigin,
                     storage: isPrivate ? nil : storage,
                     fetcher: installFetcher,
                     installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
                 )
             } else {
-                rootRaw = unpacked
+                let unpacked = ConfigDecoder.unpackConfigText(trimmedText)
+                if CatpawSourceHost.isBundle(unpacked) {
+                    let installFetcher = catpawFallbackBundleFetcher(isPrivate: isPrivate, storage: storage)
+                    rootRaw = try await catpawHost.installBundle(
+                        code: unpacked,
+                        sourceUrl: rootOrigin.isEmpty ? nil : rootOrigin,
+                        storage: isPrivate ? nil : storage,
+                        fetcher: installFetcher,
+                        installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
+                    )
+                } else {
+                    rootRaw = unpacked
+                }
             }
             initial = try CmsParser.parseConfig(
                 rootRaw,
@@ -1943,6 +2091,9 @@ public final class CmsClient: @unchecked Sendable {
                     let label = discoveredByUrl[depot.url]?.name ?? depot.name
                     let isChecksumOrScriptDepot = ChecksumSource.classifyEntryUrl(depot.url) != .standard
                     let effectivePerReq: TimeInterval? = {
+                        if isChecksumOrScriptDepot && (perRequestTimeoutSeconds ?? 3.0) >= 3.0 {
+                            return max(0.3, min(max(remaining, CmsClient.checksumDownloadTimeoutSeconds), CmsClient.checksumDownloadTimeoutSeconds))
+                        }
                         if let reqCap = perRequestTimeoutSeconds {
                             return max(0.3, min(reqCap, remaining))
                         }
@@ -2039,8 +2190,14 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager = .shared
     ) async throws -> ResolvedSubscriptionInput {
         let effectivePrivate = isPrivate || depot.isPrivate
-        let effectiveTotalTimeout = max(0.5, totalTimeoutSeconds)
-        let effectivePerRequest = max(0.3, min(perRequestTimeoutSeconds, effectiveTotalTimeout))
+        let isScriptDepot = ChecksumSource.classifyEntryUrl(depot.url) != .standard
+        let promoteScriptBudget = isScriptDepot && totalTimeoutSeconds >= 3.0
+        let effectiveTotalTimeout = promoteScriptBudget
+            ? max(totalTimeoutSeconds, Self.checksumDownloadTimeoutSeconds + Self.catpawInstallTimeoutSeconds)
+            : max(0.5, totalTimeoutSeconds)
+        let effectivePerRequest = promoteScriptBudget
+            ? max(perRequestTimeoutSeconds, Self.checksumDownloadTimeoutSeconds)
+            : max(0.3, min(perRequestTimeoutSeconds, effectiveTotalTimeout))
         let resolved = try await Self.withTimeout(
             seconds: effectiveTotalTimeout,
             timeoutMessage: "切换子仓库超时（\(Int(effectiveTotalTimeout.rounded()))s），请检查网络或更换其他子仓"
@@ -2141,14 +2298,18 @@ public final class CmsClient: @unchecked Sendable {
                 let idx = nextIndex
                 let depot = selectedDepots[idx]
                 nextIndex += 1
+                let isScriptDepot = ChecksumSource.classifyEntryUrl(depot.url) != .standard
+                let depotTimeout = (isScriptDepot && effectiveTimeout >= 3.0)
+                    ? max(effectiveTimeout, Self.checksumDownloadTimeoutSeconds + Self.catpawInstallTimeoutSeconds)
+                    : effectiveTimeout
                 group.addTask { [self] in
                     try Task.checkCancellation()
                     let label = depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     let displayLabel = label.isEmpty ? "子仓 \(idx + 1)" : label
                     do {
                         let resolved = try await Self.withTimeout(
-                            seconds: effectiveTimeout,
-                            timeoutMessage: "子仓库「\(displayLabel)」读取超时（\(Int(effectiveTimeout.rounded()))s）"
+                            seconds: depotTimeout,
+                            timeoutMessage: "子仓库「\(displayLabel)」读取超时（\(Int(depotTimeout.rounded()))s）"
                         ) { [self] in
                             try await self.resolveSubscriptionInput(
                                 urlInput: depot.url,
@@ -2156,7 +2317,7 @@ public final class CmsClient: @unchecked Sendable {
                                 isPrivate: isPrivate || depot.isPrivate,
                                 subscriptionId: subscriptionId,
                                 defaultName: depot.name,
-                                totalTimeoutSeconds: effectiveTimeout
+                                totalTimeoutSeconds: depotTimeout
                             )
                         }
                         return DepotResolveOutcome(index: idx, depot: depot, result: .success(resolved))
@@ -2565,7 +2726,9 @@ public final class CmsClient: @unchecked Sendable {
             let (data, _) = try await self.fetchRawData(
                 from: url,
                 headers: ["User-Agent": userAgent],
+                maxBytes: ChecksumSource.maxBundleBytes,
                 isPrivate: isPrivate,
+                timeoutOverride: Self.checksumDownloadTimeoutSeconds,
                 storage: storage ?? .shared,
                 retryUaFallback: false
             )
@@ -3366,7 +3529,8 @@ public final class CmsClient: @unchecked Sendable {
         site rawSite: CmsSite,
         video: CmsVideo,
         storage: IOSStorageManager? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        historyLineID: String = ""
     ) async throws -> CmsVideo {
         let site = await materializeEffectiveSite(rawSite, storage: storage)
         if !video.id.isEmpty,
@@ -3400,9 +3564,9 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         // Unified 11-drive cloud-share expansion pipeline across ALL engines!
-        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage, site: site)
+        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage, site: site, historyLineID: historyLineID)
         let sorted = sortDetailLines(expanded, storage: storage)
-        if !video.id.isEmpty {
+        if historyLineID.isEmpty && !video.id.isEmpty {
             storeDetailCache(site: site, videoId: video.id, video: sorted, hadTransientShareError: hadTransientShareError)
         }
         return sorted
@@ -3951,16 +4115,29 @@ public final class CmsClient: @unchecked Sendable {
         return (finalUrl, provider)
     }
 
+    #if DEBUG
+    func shareOrderForTesting(_ video: CmsVideo, historyLineID: String) -> [String] {
+        collectPrioritizedShareTargets(from: video, storage: nil, historyLineID: historyLineID).map { $0.canonicalUrl }
+    }
+    #endif
+
     private func collectPrioritizedShareTargets(
         from video: CmsVideo,
-        storage: IOSStorageManager?
+        storage: IOSStorageManager?,
+        historyLineID: String = ""
     ) -> [PrioritizedShareTarget] {
         var uniqueShares: [PrioritizedShareTarget] = []
+        var preferred: String?
         var seenShares = Set<String>()
         for line in video.lines {
             for ep in line.episodes {
                 guard let resolved = Self.canonicalShareTarget(for: ep, lineName: line.name) else {
                     continue
+                }
+                // Pin only links returned by this site's fresh detail. Never fetch
+                // a URL from the history record itself, including imported records.
+                if !historyLineID.isEmpty && historyLineID == "\(line.id)|\(resolved.canonicalUrl)" {
+                    preferred = resolved.canonicalUrl
                 }
                 if seenShares.insert(resolved.canonicalUrl).inserted {
                     uniqueShares.append(
@@ -3995,6 +4172,10 @@ public final class CmsClient: @unchecked Sendable {
             let aIdx = driveOrder.firstIndex(of: a.provider) ?? 99
             let bIdx = driveOrder.firstIndex(of: b.provider) ?? 99
             return aIdx < bIdx
+        }
+        if let preferred, let idx = uniqueShares.firstIndex(where: { $0.canonicalUrl == preferred }) {
+            let origin = uniqueShares.remove(at: idx)
+            uniqueShares.insert(origin, at: 0)
         }
         return Array(uniqueShares.prefix(Self.maxExpandedSharesPerDetail))
     }
@@ -4214,9 +4395,10 @@ public final class CmsClient: @unchecked Sendable {
     public func expandMmShareLines(
         _ video: CmsVideo,
         storage: IOSStorageManager? = nil,
-        site: CmsSite? = nil
+        site: CmsSite? = nil,
+        historyLineID: String = ""
     ) async -> (video: CmsVideo, hadTransientError: Bool) {
-        let cappedShares = collectPrioritizedShareTargets(from: video, storage: storage)
+        let cappedShares = collectPrioritizedShareTargets(from: video, storage: storage, historyLineID: historyLineID)
         guard !cappedShares.isEmpty else {
             return (video, false)
         }
@@ -4486,11 +4668,13 @@ public final class CmsClient: @unchecked Sendable {
     public func fetchDetailWithSameSiteRecovery(
         site: CmsSite,
         video: CmsVideo,
-        storage: IOSStorageManager? = nil
+        storage: IOSStorageManager? = nil,
+        forceRefresh: Bool = false,
+        historyLineID: String = ""
     ) async throws -> CmsVideo {
         let primaryError: Error?
         do {
-            let detailed = try await fetchDetail(site: site, video: video, storage: storage)
+            let detailed = try await fetchDetail(site: site, video: video, storage: storage, forceRefresh: forceRefresh, historyLineID: historyLineID)
             if !detailed.lines.isEmpty && detailed.lines.contains(where: { !$0.episodes.isEmpty }) {
                 return detailed
             }
@@ -4515,7 +4699,7 @@ public final class CmsClient: @unchecked Sendable {
                 return WorkAggregationService.isSameWorkIdentity(targetIdentity, candIdentity)
             }
             if let matched = strictMatches.first {
-                if let recovered = try? await fetchDetail(site: site, video: matched, storage: storage),
+                if let recovered = try? await fetchDetail(site: site, video: matched, storage: storage, forceRefresh: forceRefresh, historyLineID: historyLineID),
                    !recovered.lines.isEmpty
                 {
                     return recovered
