@@ -47,7 +47,8 @@ private final class UpdateProbeDelegate: NSObject, URLSessionTaskDelegate, @unch
 }
 
 public final class AppUpdateService: @unchecked Sendable {
-    public static let mirrorManifestUrl = "https://marcotv.wlj9919.top/movie/updates/ios-ota.json"
+    // 0.9.6 is the manual migration boundary. The old feeds must stay website-only.
+    public static let mirrorManifestUrl = "https://marcotv.wlj9919.top/movie/updates/ios-ota-v2.json"
     public static let officialDownloadPageUrl = "https://marcotv.wlj9919.top/movie/"
     public static let defaultManifestUrl = mirrorManifestUrl
 
@@ -841,7 +842,7 @@ public final class AppUpdateService: @unchecked Sendable {
         let expectedSha = release.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard expectedSha.range(of: #"^[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
               release.version.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z"#, options: .regularExpression) != nil else { return 0 }
-        let isIos14 = preferIos14 ?? release.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
+        let isIos14 = preferIos14 ?? release.channels?.isIos14Package ?? release.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
         let fileName = expectedIosAssetNames(version: release.version, preferIos14: isIos14).first
             ?? "MarcoMovie-\(stripLeadingV(release.version))-ios-unsigned.ipa"
         let partUrl = deterministicPartUrl(in: destinationDirectory, fileName: fileName, expectedSha: expectedSha)
@@ -894,7 +895,7 @@ public final class AppUpdateService: @unchecked Sendable {
               release.version.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z"#, options: .regularExpression) != nil else {
             throw MarcoError.invalidFormat("更新清单缺少有效的 SHA-256 校验摘要")
         }
-        let isIos14 = preferIos14 ?? release.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
+        let isIos14 = preferIos14 ?? release.channels?.isIos14Package ?? release.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
         let fileName = Self.expectedIosAssetNames(version: release.version, preferIos14: isIos14).first
             ?? "MarcoMovie-\(Self.stripLeadingV(release.version))-ios-unsigned.ipa"
 
@@ -1764,6 +1765,13 @@ public final class AppUpdateService: @unchecked Sendable {
         let notes = ((manifest["notes"] ?? manifest["releaseNotes"] ?? manifest["changelog"] ?? manifest["body"]) as? String) ?? ""
         let mandatory = (manifest["mandatory"] as? Bool) ?? (manifest["force"] as? Bool) ?? false
         let publishedAt = ((manifest["publishedAt"] ?? manifest["date"] ?? manifest["published_at"]) as? String) ?? ""
+
+        // The migration release must never pick up a stale installer or share.
+        if (manifest["manualDownloadOnly"] as? Bool) == true {
+            return AppUpdateRelease(version: rawVersion, buildNumber: buildNumber,
+                                    releaseNotes: notes, downloadUrl: "", sha256: "",
+                                    mandatory: mandatory, publishedAt: publishedAt)
+        }
 
         // Select package according to iOS 14 vs iOS 15+ routing
         var assetDict: [String: Any]?

@@ -13,6 +13,7 @@ public struct UpdateChannels: Codable, Hashable, Sendable {
     let sponsorUrl: URL?
     let panShares: [Share]
 
+    public var isIos14Package: Bool { file.hasSuffix("-ios14-unsigned.ipa") }
     public var offersSponsor: Bool { sponsorUrl != nil }
     public var hasDownloadSource: Bool { offersSponsor || !panShares.isEmpty }
     public var providers: [String] {

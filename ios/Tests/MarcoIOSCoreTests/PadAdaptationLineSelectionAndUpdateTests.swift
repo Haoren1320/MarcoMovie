@@ -1114,11 +1114,11 @@ final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {
     func testAppUpdateServiceUsesDedicatedOtaChannelAndTrustsOtaProxyPath() async throws {
         XCTAssertEqual(
             AppUpdateService.mirrorManifestUrl,
-            "https://marcotv.wlj9919.top/movie/updates/ios-ota.json"
+            "https://marcotv.wlj9919.top/movie/updates/ios-ota-v2.json"
         )
         XCTAssertEqual(
             AppUpdateService.defaultManifestUrl,
-            "https://marcotv.wlj9919.top/movie/updates/ios-ota.json"
+            "https://marcotv.wlj9919.top/movie/updates/ios-ota-v2.json"
         )
         XCTAssertEqual(
             AppUpdateService.officialDownloadPageUrl,
@@ -1196,7 +1196,7 @@ final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {
         XCTAssertEqual(relation, .updateAvailable)
         XCTAssertEqual(release.version, "0.8.19")
         XCTAssertEqual(release.downloadUrl, mainOtaUrl.absoluteString)
-        XCTAssertEqual(urlsVisited.value, ["https://marcotv.wlj9919.top/movie/updates/ios-ota.json"])
+        XCTAssertEqual(urlsVisited.value, ["https://marcotv.wlj9919.top/movie/updates/ios-ota-v2.json"])
 
         // Manual-download-only feed (packages: {}) also parses cleanly and returns without GitHub fallback
         let manualOnlyJson = """

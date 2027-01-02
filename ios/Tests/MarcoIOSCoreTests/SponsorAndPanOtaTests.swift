@@ -179,6 +179,29 @@ final class SponsorAndPanOtaTests: XCTestCase {
         try gate.clearSponsor()
         XCTAssertNil(gate.currentSponsor)
     }
+    func testManualMigrationAndChannelOnlyPackages() throws {
+        XCTAssertTrue(AppUpdateService.defaultManifestUrl.hasSuffix("/updates/ios-ota-v2.json"))
+        for compat in [false, true] {
+            let entry = compat ? file.replacingOccurrences(of: "-ios-", with: "-ios14-") : file
+            let share = ["entry": entry, "archive": "zip", "provider": "quark",
+                         "shareUrl": "https://pan.quark.cn/s/fixture"]
+            let asset: [String: Any] = ["size": ipa.count, "sha256": sha, "panShares": [share]]
+            var feed: [String: Any] = ["platform": "ios", "versionName": "1.2.3", "packages": [entry: asset]]
+            let next = try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: feed), preferIos14: compat)
+            XCTAssertTrue(next.downloadUrl.isEmpty)
+            let route = try XCTUnwrap(next.channels?.selectingDrive("quark"))
+            XCTAssertEqual(route.file, entry)
+            XCTAssertEqual(route.isIos14Package, compat)
+            feed["manualDownloadOnly"] = true
+            feed["mandatory"] = true
+            feed["url"] = "https://marcotv.wlj9919.top/movie/ota/" + entry
+            let migration = try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: feed), preferIos14: compat)
+            XCTAssertTrue(migration.mandatory)
+            XCTAssertTrue(migration.downloadUrl.isEmpty)
+            XCTAssertNil(migration.channels)
+        }
+    }
+
     private func release(_ both: Bool = false, compat: Bool = false) throws -> AppUpdateRelease {
         let other = file.replacingOccurrences(of: "-ios-", with: "-ios14-")
         let packages = [file,other].reduce(into: [String:Any]()) { result, name in

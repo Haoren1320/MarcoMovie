@@ -10670,7 +10670,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private func configureSummaryCell(_ cell: SoftwareUpdateSummaryCell) {
         let curVer = currentVersionString
         let curBuild = currentBuildNumber
-        let isIos14Pkg = fetchedRelease?.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
+        let isIos14Pkg = fetchedRelease?.channels?.isIos14Package
             ?? AppUpdateService.prefersIos14CompatPackage()
         let channelLabel = isIos14Pkg ? "iOS 14.0+ 兼容通道" : "iOS 15+ 原生通道"
 

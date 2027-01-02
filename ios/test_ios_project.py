@@ -6144,12 +6144,12 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, quark_tests_src, f"QuarkAndCloudShareUrlUnwrapTests.swift missing {test_fn}")
 
-        # Dedicated iOS OTA channel (marcotv.wlj9919.top/movie/updates/ios-ota.json) & aheadOfChannel guard
+        # Dedicated iOS OTA channel (marcotv.wlj9919.top/movie/updates/ios-ota-v2.json) & aheadOfChannel guard
         update_svc_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AppUpdateService.swift"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            'mirrorManifestUrl = "https://marcotv.wlj9919.top/movie/updates/ios-ota.json"',
+            'mirrorManifestUrl = "https://marcotv.wlj9919.top/movie/updates/ios-ota-v2.json"',
             update_svc_src,
         )
         self.assertIn(
