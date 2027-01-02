@@ -2313,7 +2313,11 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let resolvedDarkBot: UIColor = (isOverDarkBackdrop ? adaptiveBackdropTint : nil)
             .map { darkBotBase.blended(with: $0, fraction: 0.28) } ?? darkBotBase
 
+        let nativeGlass = MarcoGlassSurfaceView.usesNativeGlass26()
         let applyLayerPalette = {
+            self.capsuleGradientLayer.isHidden = nativeGlass
+            self.capsuleRimLayer.isHidden = nativeGlass
+            self.capsuleInnerHighlightLayer.isHidden = nativeGlass
             if reduceTrans {
                 self.bottomMistScrimLayer.colors = [
                     canvasColor.withAlphaComponent(0.0).cgColor,
@@ -2351,7 +2355,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             ]
 
             self.capsuleShadowContainer.layer.shadowColor = UIColor.black.cgColor
-            self.capsuleShadowContainer.layer.shadowOpacity = dark ? 0.36 : 0.15
+            self.capsuleShadowContainer.layer.shadowOpacity = nativeGlass ? 0 : (dark ? 0.36 : 0.15)
             self.capsuleShadowContainer.layer.shadowRadius = dark ? 18.0 : 14.0
             self.capsuleShadowContainer.layer.shadowOffset = CGSize(width: 0, height: dark ? 9.0 : 7.0)
 
@@ -2369,11 +2373,10 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let applyViewEffects = {
             if reduceTrans {
                 self.bottomMistBlurView.effect = nil
-                self.capsuleBlurView.effect = nil
             } else {
                 self.bottomMistBlurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
-                self.capsuleBlurView.effect = UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
             }
+            MarcoGlassSurfaceView.applyChrome(to: self.capsuleBlurView, overDark: self.isOverDarkBackdrop)
             self.dividerView.backgroundColor = (dark ? UIColor.white : MarcoDynamicPillPalette.hex(0xFF0F172A))
                 .withAlphaComponent(dark ? 0.16 : 0.12)
         }

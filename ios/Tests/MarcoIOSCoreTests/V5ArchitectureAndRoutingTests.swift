@@ -242,6 +242,32 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
 
     // MARK: - 1. 4-Tier Adaptive Auto-Router, Zero-Toast Silent Escalation & Disguised TS Stripping
 
+    func testRendererFailureUsesResolvedMediaInsteadOfStaleMKVTitle() {
+        func needsMpv(_ path: String, name: String = "2160p.H265.10bit.AC3.5.1.mkv",
+                      hint: String = "", magic: FirstPacketMagicKind? = nil) -> Bool {
+            StreamQualityAutoRouter.isExplicitMpvOnlyContainer(stream: StreamFeatureProfile(
+                url: "https://example.invalid/" + path, episodeName: name, lineName: "夸克极速",
+                containerHint: hint
+            ), magic: magic)
+        }
+        XCTAssertTrue(needsMpv("download?token=opaque"))
+        XCTAssertTrue(needsMpv("movie.MKV?x=1", name: "第 1 集"))
+        XCTAssertTrue(needsMpv("file", name: "movie", hint: "video/x-matroska"))
+        XCTAssertTrue(needsMpv("fake.mp4", magic: .ebmlMkvWebm))
+        XCTAssertTrue(needsMpv("movie.webm", name: ""))
+        XCTAssertFalse(needsMpv("stream/live.m3u8?file=movie.mkv", hint: "mkv"))
+        XCTAssertFalse(needsMpv("preview.mp4", hint: "mkv"))
+        XCTAssertFalse(needsMpv("get", hint: "application/vnd.apple.mpegurl"))
+        XCTAssertFalse(needsMpv("movie.mkv", magic: .m3u8Playlist))
+        XCTAssertFalse(needsMpv("movie.mkv", magic: .mp4Mov))
+        XCTAssertFalse(needsMpv("unknown", name: "第 1 集"))
+        var mpv = SilentFallbackEscalator(initialTier: .mpvMetalHardware)
+        XCTAssertNil(mpv.escalateAfterFailure(mpvAvailable: false, allowProxyWash: true))
+        var av = SilentFallbackEscalator(initialTier: .avPlayerHardware)
+        XCTAssertEqual(av.escalateAfterFailure(mpvAvailable: false, allowProxyWash: true)?.nextTier, .avPlayerProxyWash)
+        XCTAssertNil(av.escalateAfterFailure(mpvAvailable: false, allowProxyWash: true))
+    }
+
     func testFourTierAutoRouterAndZeroToastSilentEscalation() throws {
         let gib: UInt64 = 1024 * 1024 * 1024
         let hwPro = DeviceHardwareProfile(

@@ -1445,6 +1445,7 @@ public enum CmsParser {
             let desc = cleanHtml(nonNullString(item["vod_content"]))
             let douban = parseDoubanField(item["vod_douban_score"])
                 ?? MediaBadges.extractDoubanScore(from: "\(remarks) \(desc)")
+                ?? HeroEditorialMetadataResolver.extractStandaloneGenericRatingRemarks(from: remarks)
             let rtScore: Int? = {
                 if let rawRt = item["vod_rt_score"] ?? item["rt_score"] {
                     let s = nonNullString(rawRt).replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)

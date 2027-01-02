@@ -1143,6 +1143,10 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     private let initialDriveFilter: NetdiskProvider?
     private var activeTab: MarcoWalletHubTab
 
+    // The settings hierarchy already has dedicated library, backup and privacy pages.
+    // Retain these shortcuts only when the wallet is opened independently.
+    var isSettingsDestination = false
+
     /// Keep the iPad settings sidebar aligned when the card category changes in place.
     var onActiveWalletTabChanged: ((MarcoWalletHubTab) -> Void)?
 
@@ -1648,10 +1652,14 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         ])
         let primary: UIMenu
         let others: [UIMenu]
-        switch activeTab {
-        case .subscriptions: (primary, others) = (sourceGroup, [liveGroup, mediaGroup])
-        case .live: (primary, others) = (liveGroup, [sourceGroup, mediaGroup])
-        case .netdisk: (primary, others) = (mediaGroup, [sourceGroup, liveGroup])
+        if isSettingsDestination {
+            (primary, others) = activeTab == .live ? (liveGroup, [sourceGroup]) : (sourceGroup, [liveGroup])
+        } else {
+            switch activeTab {
+            case .subscriptions: (primary, others) = (sourceGroup, [liveGroup, mediaGroup])
+            case .live: (primary, others) = (liveGroup, [sourceGroup, mediaGroup])
+            case .netdisk: (primary, others) = (mediaGroup, [sourceGroup, liveGroup])
+            }
         }
         addSourceNavButton.menu = UIMenu(
             title: isNetdisk ? "添加资源" : "添加" + activeTab.title,
@@ -1723,11 +1731,13 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             ) { [weak self] _ in
                 self?.validateAllAccountsTapped()
             },
-            UIAction(title: "局域网扫码快传", image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in
-                self?.openLanTransferTapped()
-            },
         ]
-        if store.isPrivacySpaceUnlocked {
+        if !isSettingsDestination {
+            netdiskActions.append(UIAction(title: "局域网扫码快传", image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in
+                self?.openLanTransferTapped()
+            })
+        }
+        if !isSettingsDestination && store.isPrivacySpaceUnlocked {
             netdiskActions.append(
                 UIAction(
                     title: "读取外部空间设置", image: UIImage(systemName: "square.and.arrow.down"),

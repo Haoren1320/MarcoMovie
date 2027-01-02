@@ -260,6 +260,7 @@ public final class AppStateStore {
 
         // 5. Wire download progress broadcast & live stream resolution (spider / netdisk / Emby / WebDAV / parse).
         Task {
+            await downloadManager.recoverInterruptedTasks()
             await downloadManager.setProgressHandler { event in
                 Task { @MainActor in
                     AppStateStore.shared.handleDownloadProgress(event)
@@ -583,7 +584,24 @@ public final class AppStateStore {
         let loggedDriveKeys = Set(storage.loggedInNetdiskDrives().map { $0.lowercased() })
         let loggedNetdisks = NetdiskProvider.defaultOrder.filter { loggedDriveKeys.contains($0.rawValue.lowercased()) }
         entries.append(contentsOf: loggedNetdisks.map { .netdisk($0) })
-        return entries
+
+        let savedIds = storage.mountedMediaLibraryOrder(isPrivate: isPriv)
+        guard !savedIds.isEmpty, entries.count > 1 else { return entries }
+        var rankMap: [String: Int] = [:]
+        for (idx, id) in savedIds.enumerated() where rankMap[id] == nil {
+            rankMap[id] = idx
+        }
+        let fallbackBase = savedIds.count
+        return entries.enumerated().sorted { lhs, rhs in
+            let lRank = rankMap[lhs.element.stableId] ?? (fallbackBase + lhs.offset)
+            let rRank = rankMap[rhs.element.stableId] ?? (fallbackBase + rhs.offset)
+            return lRank < rRank
+        }.map(\.element)
+    }
+
+    public func saveMountedMediaLibraryOrder(_ entries: [MountedMediaLibraryEntry]) {
+        storage.saveMountedMediaLibraryOrder(entries.map(\.stableId), isPrivate: isPrivacySpaceUnlocked)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
     }
 
     public func makeMediaLibrarySite(forEmby acc: EmbyAccount) -> CmsSite {
@@ -986,6 +1004,20 @@ public final class AppStateStore {
         if let targetSite = site ?? activeSite, !targetSite.subscriptionId.isEmpty {
             let subOptions = options.filter { $0.subscriptionId == targetSite.subscriptionId }
             if !subOptions.isEmpty {
+                let cleanApi = targetSite.sourceApi.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let exactOwner = subOptions.first(where: { opt in
+                    sitesInDepotOption(opt).contains(where: { cand in
+                        if cand.key == targetSite.key && (cleanApi.isEmpty || cand.sourceApi == cleanApi) {
+                            return true
+                        }
+                        if cand.rawKey == targetSite.rawKey && !cleanApi.isEmpty && cand.sourceApi == cleanApi {
+                            return true
+                        }
+                        return false
+                    })
+                }) {
+                    return exactOwner
+                }
                 if let activeMatch = subOptions.first(where: { $0.isActive }) {
                     return activeMatch
                 }
@@ -1025,8 +1057,17 @@ public final class AppStateStore {
             return visiblePool.filter { $0.subscriptionId == option.subscriptionId }
         }
 
-        let liveSub = storage.subscriptions().first(where: { $0.id == option.subscriptionId }) ?? option.subscription
+        if option.isActive {
+            return visiblePool.filter { $0.subscriptionId == option.subscriptionId }
+        }
+
         let cleanDepotUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = Self.depotSwitchCacheKey(subscriptionId: option.subscriptionId, depotUrl: cleanDepotUrl)
+        if let cached = cachedDepotSwitchByKey[cacheKey] {
+            return cached.sites.filter { $0.isEffectivelyPrivate == isPrivacySpaceUnlocked }
+        }
+
+        let liveSub = storage.subscriptions().first(where: { $0.id == option.subscriptionId }) ?? option.subscription
         let cleanActiveUrl = liveSub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let isCurrentlyLoaded = (!cleanActiveUrl.isEmpty && cleanActiveUrl == cleanDepotUrl)
             || (cleanActiveUrl.isEmpty && !liveSub.activeDepotName.isEmpty && liveSub.activeDepotName == depot.name)
@@ -1034,12 +1075,44 @@ public final class AppStateStore {
         if isCurrentlyLoaded {
             return visiblePool.filter { $0.subscriptionId == option.subscriptionId }
         }
+        return []
+    }
 
-        let cacheKey = Self.depotSwitchCacheKey(subscriptionId: option.subscriptionId, depotUrl: cleanDepotUrl)
-        if let cached = cachedDepotSwitchByKey[cacheKey] {
+    /// Read-only sub-depot site peek that populates `cachedDepotSwitchByKey` without mutating
+    /// persisted subscriptions, `activeSite`, script hosts, or broadcasting `.marcoStateDidChange`.
+    public func peekSitesInDepotOption(_ option: SelectableDepotOption, refreshingOrigin: Bool = false) async -> [CmsSite] {
+        let alreadyLoaded = sitesInDepotOption(option)
+        if !refreshingOrigin && !alreadyLoaded.isEmpty {
+            return alreadyLoaded
+        }
+        guard let depot = option.depot else { return [] }
+        let sub = option.subscription
+        let effectiveWarehouse = sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? sub.url
+            : sub.warehouseUrl
+        let cleanDepotUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanDepotUrl.isEmpty else { return [] }
+        let cacheKey = Self.depotSwitchCacheKey(subscriptionId: sub.id, depotUrl: cleanDepotUrl)
+        if !refreshingOrigin, let cached = cachedDepotSwitchByKey[cacheKey] {
             return cached.sites.filter { $0.isEffectivelyPrivate == isPrivacySpaceUnlocked }
         }
-        return []
+        guard let resolved = try? await cmsClient.resolveDepotSwitch(
+            depot,
+            existingDepots: sub.depots,
+            warehouseUrl: effectiveWarehouse,
+            defaultGroup: sub.group,
+            isPrivate: sub.isEffectivelyPrivate,
+            subscriptionId: sub.id,
+            maxRequests: 4,
+            totalTimeoutSeconds: refreshingOrigin ? 12 : 3.5,
+            perRequestTimeoutSeconds: refreshingOrigin ? 7 : 2.5,
+            concurrentUaRace: true
+        ) else {
+            return []
+        }
+        let sites = resolved.config.availableSites
+        cachedDepotSwitchByKey[cacheKey] = (resolved: resolved, sites: sites)
+        return sites.filter { $0.isEffectivelyPrivate == isPrivacySpaceUnlocked }
     }
 
     /// Activates `option` (using instant 0ms sub-depot cache when available, or fetching via 5.0s concurrent UA race)
@@ -2631,6 +2704,60 @@ public final class AppStateStore {
         )
     }
 
+    /// Resolves the original playback `CmsSite` for a `WatchHistoryItem` across currently visible sites,
+    /// cached multi-depot pools, merged configuration sites, and persisted history source metadata.
+    public func resolveSiteForWatchHistory(_ item: WatchHistoryItem) -> CmsSite {
+        var pool: [CmsSite] = []
+        var seen = Set<String>()
+        func appendUnique(_ list: [CmsSite]) {
+            for site in list where site.isEffectivelyPrivate == isPrivacySpaceUnlocked {
+                let id = "\(site.subscriptionId)|\(site.key)|\(site.sourceApi)"
+                if seen.insert(id).inserted {
+                    pool.append(site)
+                }
+            }
+        }
+        appendUnique(visibleAvailableSites())
+        for opt in allSelectableDepotOptions() {
+            appendUnique(sitesInDepotOption(opt))
+        }
+        appendUnique(config.sites)
+
+        if let resolved = storage.resolveHistorySite(
+            for: item,
+            in: pool,
+            isPrivateFallback: isPrivacySpaceUnlocked
+        ) {
+            return resolved
+        }
+        return Self.makeSyntheticPlaybackSite(
+            key: item.site,
+            name: "续播片源",
+            api: item.sourceApi,
+            isPrivate: isPrivacySpaceUnlocked
+        )
+    }
+
+    public func resolveSiteForFavorite(_ fav: FavoriteItem) -> CmsSite {
+        if let resolved = storage.resolveSite(matching: fav.site, in: visibleAvailableSites()) {
+            return resolved
+        }
+        var depotSites: [CmsSite] = []
+        for opt in allSelectableDepotOptions() {
+            depotSites.append(contentsOf: sitesInDepotOption(opt).filter {
+                $0.isEffectivelyPrivate == isPrivacySpaceUnlocked
+            })
+        }
+        if let resolved = storage.resolveSite(matching: fav.site, in: depotSites) {
+            return resolved
+        }
+        return Self.makeSyntheticPlaybackSite(
+            key: fav.site,
+            name: "收藏片源",
+            isPrivate: isPrivacySpaceUnlocked
+        )
+    }
+
     public func presentPlayer(
         from presenter: UIViewController,
         video: CmsVideo,
@@ -2710,6 +2837,7 @@ public final class AppStateStore {
                     sourceKey: site.sourceKey,
                     sourceApi: site.sourceApi,
                     sourceExt: site.ext,
+                    depotIdentifier: resolvedDepotIdentifier,
                     index: max(0, epIdx),
                     position: max(0, Int(posMs)),
                     duration: max(0, Int(durMs)),
@@ -2763,7 +2891,8 @@ public final class AppStateStore {
         )
 
         var resolvedUrl = ""
-        var resolvedHeaders = task.headers
+        let isShare = DownloadManager.isCloudShare(task.sourceUrl)
+        var resolvedHeaders: [String: String] = isShare ? [:] : task.headers
 
         do {
             // Omit headerProxy & rangeProxy (default nil) so offline downloads receive the true
@@ -2794,6 +2923,8 @@ public final class AppStateStore {
                 resolvedHeaders[k] = v
             }
         } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if isShare { throw error }
             if let fallbackUrl = DownloadManager.parseDownloadURL(task.sourceUrl) {
                 let lowerPath = fallbackUrl.path.lowercased()
                 let looksWebPage = lowerPath.hasSuffix(".html") || lowerPath.hasSuffix(".htm") || lowerPath.hasSuffix(".php")
