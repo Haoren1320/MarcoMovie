@@ -4,7 +4,9 @@
 
 #if defined(MARCO_HAS_MPV) && MARCO_HAS_MPV && TARGET_OS_IOS
 
+#ifndef GLES_SILENCE_DEPRECATION
 #define GLES_SILENCE_DEPRECATION
+#endif
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/ES3/gl.h>
 #import <OpenGLES/ES3/glext.h>
@@ -1404,7 +1406,7 @@ struct MMEaglContextScope {
                 }
                 @autoreleasepool {
                     switch (ev->event_id) {
-                        case MPV_EVENT_START_FILE:
+                        case MPV_EVENT_START_FILE: {
                             dispatch_async(_renderQueue, ^{
                                 self->_reportedWidth = 0;
                             });
@@ -1417,6 +1419,7 @@ struct MMEaglContextScope {
                             hasLastSubText = false;
                             [self emitEvent:@"start-file" payload:@{}];
                             break;
+                        }
                         case MPV_EVENT_FILE_LOADED:
                             lastTimePosEmit = SteadyClock::time_point::min();
                             lastVfFpsEmit = SteadyClock::time_point::min();
